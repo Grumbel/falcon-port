@@ -38,7 +38,7 @@ typedef struct {
     SDL_Condition *saved;
     Frame next, shown;
     const Panorama *panorama; // Of the shown frame
-    bool fresh, finished;
+    bool fresh, finished, quit;
     const char *screenshot; // The emulation waits until it is saved
     bool save_failed;
     SDL_Event events[256];
@@ -843,6 +843,7 @@ static void forward_events(Host *h)
                 vr_recenter(h->vr);
             continue;
         }
+        s->quit |= e.type == SDL_EVENT_QUIT;
         switch (e.type) {
         case SDL_EVENT_MOUSE_MOTION: {
             // The window does not show where the pointer is on the page.
@@ -925,8 +926,9 @@ static int run_vr(Host *h)
         else
             vr_mirror(h->vr, width, height);
         SDL_LockMutex(s->lock);
-        if (s->screenshot && (result == VR_FRAME || !h->vr) && !s->fresh) {
-            s->save_failed = !save_window(s->screenshot, width, height);
+        // A headset that nobody wears never asks for a picture.
+        if (s->screenshot && (s->quit || ((result == VR_FRAME || !h->vr) && !s->fresh))) {
+            s->save_failed = s->quit || !save_window(s->screenshot, width, height);
             s->screenshot = NULL;
             SDL_SignalCondition(s->saved);
         }

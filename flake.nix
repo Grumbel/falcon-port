@@ -131,6 +131,11 @@
               install -Dm755 falcon-sdl3 "$out/bin/falcon-sdl3"
               runHook postInstall
             '';
+            # SteamVR's runtime needs these, see load_runtime_libraries.
+            postFixup = ''
+              patchelf --add-rpath ${pkgs.lib.makeLibraryPath [ pkgs.libuuid pkgs.libglvnd pkgs.vulkan-loader ]} \
+                "$out/bin/falcon-sdl3"
+            '';
             meta.mainProgram = "falcon-sdl3";
           };
 

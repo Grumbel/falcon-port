@@ -61,8 +61,8 @@ mouse work as usual. The window mirrors the left eye. If the runtime
 quits, the game continues in the window.
 
 SteamVR needs X11 or XWayland. Under Wayland, set
-`SDL_VIDEO_DRIVER=x11`. VR has only run on Monado's simulated headset so
-far, not on SteamVR or a real one.
+`SDL_VIDEO_DRIVER=x11`. VR has been tested on Monado's simulated headset.
+It starts on SteamVR, but the view in a real headset is unverified.
 
 ## Inspect 3D models
 

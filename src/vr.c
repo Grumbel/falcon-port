@@ -3,6 +3,7 @@
 #include "vr.h"
 #include "native.h"
 
+#include <dlfcn.h>
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
 #include <epoxy/glx.h>
@@ -62,6 +63,17 @@ static void keep_context(Vr *vr)
         return;
     SDL_GL_MakeCurrent(vr->window, NULL);
     SDL_GL_MakeCurrent(vr->window, vr->context);
+}
+
+/* SteamVR's runtime finds these only by name, which fails on NixOS. A
+   library that is already loaded satisfies it. The Nix package has them
+   in its RUNPATH. Elsewhere a failure is harmless. */
+static void load_runtime_libraries(void)
+{
+    static const char *const names[] = {"libuuid.so.1", "libGL.so.1", "libEGL.so.1",
+                                        "libvulkan.so.1"};
+    for (size_t i = 0; i < SDL_arraysize(names); ++i)
+        dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);
 }
 
 static bool has_extension(const char *name)
@@ -198,6 +210,7 @@ Vr *vr_create(SDL_Window *window)
     vr->seat.orientation.w = 1;
     vr->recenter = true;
     bool egl = vr->egl;
+    load_runtime_libraries();
     if (!has_extension(XR_KHR_OPENGL_ENABLE_EXTENSION_NAME)) {
         SDL_SetError("No OpenXR runtime with OpenGL support");
         goto error;

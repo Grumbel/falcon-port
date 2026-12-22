@@ -96,6 +96,13 @@ Known limits:
 - The world moves at the frame rate of the guest. Only the head's motion
   is smooth.
 
+SteamVR's `vrclient.so` needs `libuuid.so.1`, `libGL.so.1` and
+`libEGL.so.1` and looks for `libvulkan.so.1` by name. NixOS has none of
+them on the default search path. `vr.c` loads them first and the package
+lists them in its RUNPATH. SteamVR explains failures in Steam's
+`logs/xrclient_falcon-sdl3.txt`. Only one program can use the headset at
+a time.
+
 Monado can stand in for a headset. Start `monado-service` with
 `XRT_COMPOSITOR_NULL=1 SIMULATED_ENABLE=1` and a private
 `XDG_RUNTIME_DIR`, point `XR_RUNTIME_JSON` to its `openxr_monado.json`
@@ -125,7 +132,7 @@ A night mission showed the same colors as the page. Ground attack and the
 other aircraft are untested.
 
 Drawing both eyes at 2016x2240 took 3.2 ms on a Radeon RX 6700. The
-simulated headset runs at 20 Hz, so higher rates are untested. It used
-EGL. SteamVR needs GLX, where the session and drawing worked on software
-drivers, but copying to the runtime's images failed. EGL failed there as
-well.
+simulated headset runs at 20 Hz, so higher rates are untested.
+Both EGL and GLX work with it on that card. On SteamVR 2.19 the session
+and its images were created, but nobody has looked through the headset
+yet.

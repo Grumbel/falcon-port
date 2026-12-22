@@ -156,7 +156,7 @@ static bool group(ModelMesh *mesh, const Model *m, unsigned addr, unsigned base,
         if (n < (lines ? 1u : 3u) || n + 1 > COUNT(prim->indices) ||
             !span(m, cursor + 2, 2 * (n + 1)))
             return false;
-        *prim = (ModelPrimitive){flags, color, addr, lines ? n + 1 : n, {0}};
+        *prim = (ModelPrimitive){flags, color, addr, cursor, lines ? n + 1 : n, {0}};
         for (unsigned i = 0; i <= n; ++i) {
             unsigned ref = word(p + 2 + 2 * i);
             if (ref % 16 || ref / 16 >= count)

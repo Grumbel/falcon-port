@@ -273,7 +273,7 @@ void view_fit(View *v, const Model *m, unsigned level)
     v->span = fmaxf(1, fmaxf(size.x, fmaxf(size.y, size.z)));
 }
 
-static void project(const View *v, int w, int h)
+static void project(const View *v, int w, int h, bool pixels)
 {
     if (v->camera) {
         // The DOS camera looks along +Z, with positive Y down. Fit the
@@ -282,6 +282,26 @@ static void project(const View *v, int w, int h)
         float height = c->bottom - c->top + 1;
         float scale = fminf(w / (2.f * c->cx), h / height) * v->zoom;
         float sx = 2 * scale / w, sy = 2 * scale / h;
+        if (pixels) {
+            float matrix[] = {sx,
+                              0,
+                              0,
+                              0,
+                              0,
+                              -sy,
+                              0,
+                              0,
+                              0,
+                              0,
+                              1,
+                              0,
+                              2 * v->pan_x / w - c->cx * sx,
+                              (height / 2 + c->top) * sy - 2 * v->pan_y / h,
+                              0,
+                              1};
+            glUniformMatrix4fv(transform, 1, GL_FALSE, matrix);
+            return;
+        }
         float near = 2, far = 32768;
         float matrix[] = {c->focal * sx,
                           0,
@@ -390,16 +410,90 @@ static void polygon(ModelPoint *p, int n, const uint8_t *rgb, bool lit)
     }
 }
 
-void render_mesh(const View *v, const ModelMesh *mesh, const uint8_t palette[768])
+static bool begin_mesh(const View *v, const ModelMesh *mesh, bool pixels)
 {
     flush();
     int left = v->hide_ui ? 0 : SIDEBAR, bottom = v->hide_ui ? 0 : FOOT;
     int w = v->width - left, h = v->height - bottom - (v->hide_ui ? 0 : TOP);
     if (w <= 0 || h <= 0 || !mesh->primitive_count)
-        return;
+        return false;
     glViewport(left, bottom, w, h);
+    project(v, w, h, pixels);
+    return true;
+}
+
+static void end_mesh(const View *v)
+{
+    flush();
+    glViewport(0, 0, v->width, v->height);
+    screen(v);
+}
+
+typedef struct {
+    const ModelPaint *paint;
+    unsigned highlight;
+    bool visible;
+} PacketStyle;
+
+static bool draw_packet(void *user, const ModelPacket *packet)
+{
+    PacketStyle *style = user;
+    if (style->highlight && packet->primitive + 1 != style->highlight)
+        return true;
+    style->visible = true;
+    if (style->highlight) {
+        for (unsigned i = 0; i < packet->count; ++i) {
+            const ModelProjection *a = &packet->points[i];
+            const ModelProjection *b = &packet->points[(i + 1) % packet->count];
+            ModelPoint start = {a->x, a->y, 0};
+            line(start, start, 0xffbc59);
+            if (packet->count > 2 || !i)
+                line(start, (ModelPoint){b->x, b->y, 0}, 0xffbc59);
+        }
+        return true;
+    }
+    const ModelPaint *paint = style->paint;
+    unsigned tint = color(paint->palette + 3 * (packet->color & 255), 1);
+    ModelSpans spans;
+    if (!model_raster(packet, paint->subdivision, &spans))
+        return false;
+    for (int y = spans.top; y <= spans.bottom; ++y) {
+        int a = spans.edge[y][0], b = spans.edge[y][1];
+        int x = SDL_min(a, b), end = SDL_max(a, b);
+        if (packet->count > 2 && (packet->flags & 0x8000)) {
+            for (; x <= end; ++x)
+                if (paint->pattern[y & 7] & (0x80 >> (x & 7)))
+                    rect(x, y, 1, 1, tint);
+        } else
+            rect(x, y, end - x + 1, 1, tint);
+    }
+    return true;
+}
+
+// Keep DOS painter order, including lines interleaved with faces.
+bool render_packets(const View *v, const ModelMesh *mesh, const ModelProjection *points,
+                    const ModelPaint *paint, bool *highlight_visible)
+{
+    *highlight_visible = false;
+    if (!begin_mesh(v, mesh, true))
+        return true;
+    PacketStyle style = {.paint = paint};
+    bool ok = model_submit(mesh, v->camera, points, paint->map, draw_packet, &style);
+    if (ok && v->highlight) {
+        style.highlight = v->highlight;
+        style.visible = false;
+        ok = model_submit(mesh, v->camera, points, paint->map, draw_packet, &style);
+        *highlight_visible = style.visible;
+    }
+    end_mesh(v);
+    return ok;
+}
+
+void render_mesh(const View *v, const ModelMesh *mesh, const uint8_t palette[768])
+{
+    if (!begin_mesh(v, mesh, false))
+        return;
     glEnable(GL_DEPTH_TEST);
-    project(v, w, h);
     for (int pass = 0; pass < 2; ++pass) {
         if (pass == 0 && v->style == EDGES) {
             glEnable(GL_POLYGON_OFFSET_FILL);
@@ -435,10 +529,8 @@ void render_mesh(const View *v, const ModelMesh *mesh, const uint8_t palette[768
             if (i + 1 < p->count || (p->flags & 3) != 2)
                 line(a, mesh->points[p->indices[(i + 1) % p->count]], 0xffbc59);
         }
-        flush();
     }
-    glViewport(0, 0, v->width, v->height);
-    screen(v);
+    end_mesh(v);
 }
 
 bool render_end(const View *v, const char *snapshot)

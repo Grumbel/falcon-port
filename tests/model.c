@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
-#include "model_view.h"
+#include "model_raster.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -52,9 +52,112 @@ static void test_camera(void)
     assert(model_project(&c, (ModelPoint){0, 200, 0}, false).clip == 64);
 }
 
+typedef struct {
+    unsigned count;
+    ModelProjection points[MODEL_CLIP_LIMIT];
+} Result;
+
+static bool collect(void *user, const ModelPacket *p)
+{
+    Result *r = user;
+    assert(!r->count && p->count <= MODEL_CLIP_LIMIT);
+    r->count = p->count;
+    for (unsigned i = 0; i < p->count; ++i)
+        r->points[i] = p->points[i];
+    return true;
+}
+
+static Result submit(ModelCamera *c, ModelPoint a, ModelPoint b, ModelPoint d, unsigned flags)
+{
+    ModelMesh mesh = {.point_count = 3, .primitive_count = 1};
+    mesh.primitives[0] =
+        (ModelPrimitive){.flags = flags, .count = flags & 2 ? 2 : 3, .indices = {0, 1, 2}};
+    ModelProjection points[] = {model_project(c, a, false), model_project(c, b, false),
+                                model_project(c, d, false)};
+    Result result = {0};
+    assert(model_submit(&mesh, c, points, NULL, collect, &result));
+    return result;
+}
+
+static void test_clipping(void)
+{
+    ModelCamera c = {.basis = {{16384, 0, 0}, {0, 16384, 0}, {0, 0, 16384}},
+                     .focal = 200,
+                     .cx = 100,
+                     .cy = 50,
+                     .bottom = 99};
+    ModelPoint a = {-80, -80, 400}, b = {80, -80, 400}, d = {0, 80, 400};
+    assert(submit(&c, a, b, d, 1).count == 3);
+    assert(!submit(&c, b, a, d, 1).count);
+    assert(submit(&c, b, a, d, 0).count == 3);
+    assert(!submit(&c, a, b, d, 0x4000).count);
+    assert(submit(&c, a, a, a, 1).count == 3); // zero dot survives
+
+    // Screen clipping starts at the outside vertex and truncates the
+    // displacement. The first output is the second point of edge 0.
+    d.y = 200;
+    Result r = submit(&c, a, b, d, 0);
+    assert(r.count == 4 && r.points[0].x == 140 && r.points[0].y == 10);
+    assert(r.points[1].x == 114 && r.points[1].y == 99);
+    assert(r.points[2].x == 86 && r.points[2].y == 99);
+    assert(r.points[3].x == 60 && r.points[3].y == 10);
+    // Line clipping instead starts at the strip's first point.
+    r = submit(&c, b, d, a, 2);
+    assert(r.count == 2 && r.points[1].x == 115 && r.points[1].y == 99);
+    assert(!submit(&c, d, d, d, 0).count);
+
+    a = (ModelPoint){-300, 0, 400};
+    b = (ModelPoint){300, 0, 400};
+    r = submit(&c, a, b, d, 2);
+    assert(r.count == 2 && r.points[0].x == 0 && r.points[1].x == 200);
+    a = (ModelPoint){0, -300, 400};
+    b = (ModelPoint){0, 300, 400};
+    r = submit(&c, a, b, d, 2);
+    assert(r.count == 2 && r.points[0].y == 0 && r.points[1].y == 99);
+    a = (ModelPoint){0, 0, 0};
+    b = (ModelPoint){40, 0, 400};
+    r = submit(&c, b, a, d, 2);
+    assert(r.count == 2 && r.points[0].x == 100 && r.points[1].x == 120);
+    r = submit(&c, a, b, (ModelPoint){-40, 0, 400}, 0);
+    assert(r.count == 4 && r.points[0].xyz[2] == 2 && r.points[3].xyz[2] == 2);
+}
+
+static void test_raster(void)
+{
+    ModelProjection points[] = {
+        {.x = 12, .y = 30}, {.x = 22, .y = 30}, {.x = 7, .y = 30}, {.x = 10, .y = 30}};
+    ModelPacket p = {.points = points, .count = 4};
+    ModelSpans s;
+    assert(model_raster(&p, 0, &s));
+    assert(s.top == 30 && s.bottom == 30 && s.edge[30][0] == 7 && s.edge[30][1] == 22);
+
+    points[2].x = 22;
+    points[3].x = 12;
+    points[2].y = points[3].y = 40;
+    p.flags = 0x400;
+    assert(model_raster(&p, 2, &s));
+    assert(s.top == 30 && s.bottom == 39 && s.edge[30][0] < 22 && s.edge[30][1] > 12);
+    p.clipped = true;
+    assert(model_raster(&p, 2, &s));
+    assert(s.edge[30][0] == 22 && s.edge[30][1] == 12);
+
+    p.count = 2;
+    points[1].y = 35;
+    assert(model_raster(&p, 0, &s));
+    assert(s.top == 30 && s.bottom == 35 && s.edge[30][0] == 12 && s.edge[30][1] == 12);
+    assert(s.edge[35][0] == 21 && s.edge[35][1] == 22);
+    points[1] = points[0];
+    assert(model_raster(&p, 0, &s));
+    assert(s.top == 30 && s.bottom == 30 && s.edge[30][0] == 12 && s.edge[30][1] == 12);
+    points[0].y = MODEL_ROWS;
+    assert(!model_raster(&p, 0, &s));
+}
+
 int main(void)
 {
     test_camera();
+    test_clipping();
+    test_raster();
     // One unaligned map record with a two-pose triangle and a line strip.
     // The last octant selects only the line.
     enum {
@@ -145,6 +248,24 @@ int main(void)
         " ffceffce00c8000000510015 0032ffce00c8000000ef0015 0000003200c8000000a000b3"
         " 0002 004f 005f\n";
     save("player.trace", trace, sizeof(trace) - 1);
+    // Map color 19 to a blue DAC entry, and 0 to a nonzero high byte.
+    // The two edges of the line strip have separate payload cursors.
+    FILE *f = fopen("packets.trace", "wx");
+    assert(f);
+    fprintf(f, "F3D2 %.*s", (int)sizeof(trace) - 7, trace + 5);
+    for (unsigned i = 0; i < 256; ++i)
+        fprintf(f, " %02x0000%02x", i == 19 ? 21 : i == 0 ? 1 : i, i == 21 ? 63 : 0);
+    fputs(" 0000 55aa55aa55aa55aa 0155"
+          "0053011500030051001500ef001500a000b3"
+          "0015009e",
+          f);
+    // Opposite edges step by half a pixel per row. DOS excludes the bottom row.
+    for (unsigned y = 0; y < 158; ++y)
+        fprintf(f, "%04x%04x", 239 - (y + 1) / 2, 81 + y / 2);
+    fputs("0065011400020051001500ef0015"
+          "00670114000200ef001500a000b3\n",
+          f);
+    assert(!fclose(f));
     put(d + desc + 4, views);
     put(d + 5, anim);
 

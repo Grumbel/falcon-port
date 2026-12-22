@@ -400,7 +400,7 @@ static void block(uc_engine *cpu, uint64_t pc, uint32_t size, void *user)
     Host *h = user;
     (void)size;
     if (h->player.file)
-        player_trace_block(&h->player, cpu, h->mem, pc);
+        player_trace_block(&h->player, cpu, h->mem, h->vga.dac, pc);
     if (++h->blocks % 2048)
         return;
     uint64_t now = SDL_GetTicksNS();
@@ -674,7 +674,7 @@ int main(int argc, char **argv)
     if (h.replay.file)
         fclose(h.replay.file);
     if (h.player.file) {
-        bool failed = ferror(h.player.file);
+        bool failed = h.player.failed || ferror(h.player.file);
         if (fclose(h.player.file) || failed) {
             fprintf(stderr, "Cannot write player trace %s\n", trace);
             result = 1;

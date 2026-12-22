@@ -20,7 +20,7 @@ typedef struct {
     PlayerDraw *draws;
     unsigned draw_count, draw_index;
     unsigned file, index, level, pose;
-    bool es, list;
+    bool es, list, highlight_visible;
     ModelArchive archive;
     Model model;
     ModelMesh mesh;
@@ -136,6 +136,11 @@ static int first_row(const Viewer *v)
     return SDL_clamp(selected - rows / 2, 0, SDL_max(0, count - rows));
 }
 
+static bool packet_view(const Viewer *v)
+{
+    return v->trace && v->draws[v->draw_index].packets && v->view.style == PALETTE;
+}
+
 static void overlay(const Viewer *v, const char *message)
 {
     const unsigned amber = 0xffbc59, text = 0xe0ebf4, muted = 0x94aabd, cyan = 0x72d9df;
@@ -192,12 +197,15 @@ static void overlay(const Viewer *v, const char *message)
             label(x + 244, 40, muted, "%u vertices   %u primitives", v->mesh.point_count,
                   v->mesh.primitive_count);
     }
-    label(w - 164, 14, amber, "%7s   %s", styles[view->style], v->es ? "GLES 2" : "GL 3.3");
+    label(w - 164, 14, amber, "%7s   %s", packet_view(v) ? "DOS" : styles[view->style],
+          v->es ? "GLES 2" : "GL 3.3");
     if (v->trace) {
         label(16, h - FOOT + 6, text,
               "Left/Right  Draw    PgUp/PgDn  Step 10    W  Style    ,/.  Inspect    H  Hide UI");
         label(16, h - FOOT + 28, muted,
-              "Right drag  Pan    Wheel  Zoom    R  Reset    Verified DOS player trace");
+              packet_view(v)
+                  ? "Right drag  Pan    Wheel  Zoom    R  Reset    DOS clipping, order and palette"
+                  : "Right drag  Pan    Wheel  Zoom    R  Reset    Verified DOS player trace");
     } else {
         label(16, h - FOOT + 6, text,
               "Up/Down  Model    Left/Right  LOD    Space  Pose    W  Style    ,/.  Inspect    H  "
@@ -211,9 +219,16 @@ static void overlay(const Viewer *v, const char *message)
         label(x, TOP + 24, amber, "%s", message);
     else if (view->highlight) {
         const ModelPrimitive *p = &v->mesh.primitives[view->highlight - 1];
-        rect(x - 6, h - FOOT - 44, 496, 30, 0x101822);
+        rect(x - 6, h - FOOT - 44, packet_view(v) ? 626 : 496, 30, 0x101822);
         label(x, h - FOOT - 39, amber, "#%03u   @%04X   FLAGS %04X   COLOR %04X   %u vertices",
               view->highlight - 1, p->offset, p->flags, p->color, p->count);
+        if (packet_view(v)) {
+            if (v->highlight_visible)
+                label(x + 493, h - FOOT - 39, cyan, "DAC %02X",
+                      v->draws[v->draw_index].paint.map[p->color & 255]);
+            else
+                label(x + 493, h - FOOT - 39, muted, "REJECTED");
+        }
     }
 }
 
@@ -230,15 +245,21 @@ static bool draw(Viewer *v)
         return SDL_SetError("%s #%u LOD %u: %s", files[v->file], v->index, v->level, message);
     if (message || v->view.highlight > v->mesh.primitive_count)
         v->view.highlight = 0;
+    ModelProjection points[512];
     if (!message && v->view.camera) {
         for (unsigned i = 0; i < v->mesh.point_count; ++i) {
             ModelProjection p =
                 model_project(v->view.camera, v->mesh.points[i], v->mesh.directional && i < 4);
+            points[i] = p;
             v->mesh.points[i] = (ModelPoint){p.xyz[0], p.xyz[1], p.xyz[2]};
         }
     }
     render_begin(&v->view);
-    if (!message)
+    if (!message && packet_view(v)) {
+        const PlayerDraw *d = &v->draws[v->draw_index];
+        if (!render_packets(&v->view, &v->mesh, points, &d->paint, &v->highlight_visible))
+            return SDL_SetError("Cannot clip player draw %u", v->draw_index);
+    } else if (!message)
         render_mesh(&v->view, &v->mesh, v->palette);
     if (!v->view.hide_ui || message)
         overlay(v, message);

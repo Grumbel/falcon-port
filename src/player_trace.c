@@ -16,17 +16,64 @@ static uint16_t reg(uc_engine *cpu, int id)
     return value;
 }
 
-static void record(PlayerTrace *t, const uint8_t *m)
+// Observe the output of the clipper before line sorting or polygon
+// subdivision. Keep the payload cursor so even coincident edges can
+// be distinguished, including individual segments of a strip.
+static void packet(PlayerTrace *t, const uint8_t *m, unsigned n)
+{
+    if (!t->source)
+        return; // Resumed at the same block after an interrupt.
+    if (n < 2 || n > 50 || t->used + 3 + n * 2 > sizeof(t->packets) / sizeof(*t->packets)) {
+        fprintf(stderr, "Invalid or oversized player draw %u\n", t->draws);
+        t->failed = true;
+        t->segment = 0;
+        return;
+    }
+    const uint8_t *p = m + WORK + word(m + CODE + 0x82ae);
+    t->packets[t->used++] = t->source;
+    t->packets[t->used++] = m[CODE + 0x6a] | (m[CODE + 0x6c] << 8);
+    t->packets[t->used++] = n;
+    for (unsigned i = 0; i < n; ++i, p += 16) {
+        t->packets[t->used++] = word(p + 8);
+        t->packets[t->used++] = word(p + 10);
+    }
+    t->source = 0;
+    t->pending = n > 2;
+}
+
+// The fill call receives a pair of X coordinates per scanline. At this
+// point the guest has already subdivided any curved quadrilaterals.
+static void capture_spans(PlayerTrace *t, const uint8_t *m)
+{
+    unsigned top = word(m + CODE + 0x3e), rows = word(m + CODE + 0x40);
+    if (!rows || top + rows > 200 ||
+        t->used + 2 + 2 * rows > sizeof(t->packets) / sizeof(*t->packets)) {
+        t->failed = true;
+        t->segment = 0;
+        return;
+    }
+    t->packets[t->used++] = top;
+    t->packets[t->used++] = rows;
+    const uint8_t *edges = m + WORK + 0xb9a + 4 * top;
+    for (unsigned j = 0; j < 2 * rows; ++j)
+        t->packets[t->used++] = word(edges + j * 2);
+    t->pending = false;
+}
+
+static void record(PlayerTrace *t, const uint8_t *m, const uint8_t dac[768])
 {
     const uint8_t *code = m + CODE;
     unsigned desc = word(code + 0x56);
     unsigned n = word(m + addr(t->segment, desc));
-    if (!n || (t->directional && n < 4) || n > 512 || t->count > 512)
+    unsigned map = addr(word(code + 0x2b52), word(code + 0x2b50));
+    if (map > RAM - 256 || !n || (t->directional && n < 4) || n > 512 || t->count > 512) {
+        t->failed = true;
         return;
+    }
 
     // Emit only completed draws. A snapshot can stop mid-way through one.
     FILE *f = t->file;
-    fprintf(f, "F3D1 %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x", t->range, t->detail,
+    fprintf(f, "F3D2 %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x", t->range, t->detail,
             t->gear, t->row, desc, t->directional ? word(code + 0x9099) : 0, word(code + 0x1a) - 2,
             word(code + 0x9766), word(code + 0x9773), word(code + 0x977c), word(code + 0x9786));
     for (unsigned i = 0; i < 12; ++i)
@@ -44,12 +91,31 @@ static void record(PlayerTrace *t, const uint8_t *m)
     fprintf(f, " %04x", t->count);
     for (unsigned i = 0; i < t->count; ++i)
         fprintf(f, " %04x", t->groups[i]);
+    for (unsigned i = 0; i < 256; ++i)
+        fprintf(f, " %02x%02x%02x%02x", m[map + i], dac[3 * i], dac[3 * i + 1], dac[3 * i + 2]);
+    fprintf(f, " %04x ", code[0x79]);
+    const uint8_t *pattern = m + WORK + word(code + 0x50);
+    for (unsigned i = 0; i < 8; ++i)
+        fprintf(f, "%02x", pattern[i]);
+    fprintf(f, " %04x", t->used);
+    for (unsigned i = 0; i < t->used; ++i)
+        fprintf(f, "%04x", t->packets[i]);
     fputc('\n', f);
     ++t->draws;
 }
 
-void player_trace_block(PlayerTrace *t, uc_engine *cpu, const uint8_t *m, uint32_t pc)
+void player_trace_block(PlayerTrace *t, uc_engine *cpu, const uint8_t *m, const uint8_t dac[768],
+                        uint32_t pc)
 {
+    // A polygon without its span table would shift every subsequent
+    // packet. Fail the capture if the guest bypassed the fill routine.
+    if (t->segment && t->pending &&
+        (pc == CODE + 0xa0ce || pc == CODE + 0x9f1a || pc == CODE + 0x90fb)) {
+        fprintf(stderr, "Missing polygon spans in player draw %u\n", t->draws);
+        t->failed = true;
+        t->segment = 0;
+        return;
+    }
     if (pc == CODE + 0x1de8) {
         t->segment = 0;
         unsigned seg = word(m + MODELS + 2);
@@ -77,7 +143,16 @@ void player_trace_block(PlayerTrace *t, uc_engine *cpu, const uint8_t *m, uint32
         t->directional = type != 4;
         t->gear = word(obj + 0x2a);
         t->detail = word(m + CODE + 0x5dd9);
-        t->count = 0;
+        t->count = t->source = t->used = 0;
+        t->pending = false;
+    } else if (t->segment && pc == CODE + 0xf5b && t->pending) {
+        capture_spans(t, m);
+    } else if (t->segment && (pc == CODE + 0xa0ce || pc == CODE + 0x9f1a)) {
+        t->source = reg(cpu, UC_X86_REG_SI);
+    } else if (t->segment && pc == CODE + 0xa257) {
+        packet(t, m, reg(cpu, UC_X86_REG_CX));
+    } else if (t->segment && pc == CODE + 0x97d3) {
+        packet(t, m, 2);
     } else if (pc == CODE + 0x90b1 || pc == CODE + 0x90e5) {
         t->segment = 0; // Rejected by the aggregate clip mask.
     } else if (t->segment && pc == CODE + 0x90fe) {
@@ -92,7 +167,7 @@ void player_trace_block(PlayerTrace *t, uc_engine *cpu, const uint8_t *m, uint32
         ++t->count;
     } else if (t->segment && pc == CODE + 0x90fb) {
         if (reg(cpu, UC_X86_REG_DS) == t->segment && word(m + CODE + 0x52) == t->segment)
-            record(t, m);
+            record(t, m, dac);
         t->segment = 0;
     }
 }

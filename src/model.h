@@ -32,6 +32,7 @@ typedef struct {
 
 typedef struct {
     uint16_t flags, color, offset;
+    unsigned cursor; // Offset of the count word within the payload.
     unsigned count;
     uint16_t indices[16];
 } ModelPrimitive;

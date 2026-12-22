@@ -91,7 +91,7 @@ SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy nix run . -- \
   --replay tests/player.txt --trace-player local/player.trace \
   --snapshot 40000 local/player.png
 nix run .#viewer -- --player-trace local/player.trace --list
-nix run .#viewer -- --player-trace local/player.trace --draw 50
+nix run .#viewer -- --player-trace local/player.trace --draw 50 --palette
 ```
 
 Draw numbers start at zero and depend on emulator speed. Pick a row
@@ -99,6 +99,15 @@ from the listing. Left and Right step one draw, Page Up and Page Down
 step ten. Click a row to jump to it. Pan, zoom, style and primitive
 inspection still work. The camera follows the recorded transform.
 Use `--gles2` or `--snapshot` as in the regular viewer.
+
+With new traces, `--palette` selects **DOS** mode. It displays the
+reconstructed scanlines in display-list order with the captured VGA
+palette. Press W to cycle between this and the 3D inspection styles.
+Comma and period select a primitive. DOS mode shows its remapped
+palette index or `REJECTED` if no part survived. The headless listing
+checks each clipped face and line segment, plus both X endpoints of
+every polygon scanline. Older `F3D1` traces retain the original checks
+and depth-buffered palette view.
 
 To record interactively, run `nix run . -- --trace-player local/flight.trace`.
 Enter Instant Action and press 0 for chase view. Only completed player

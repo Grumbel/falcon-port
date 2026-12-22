@@ -5,7 +5,8 @@ decoder in [src/model.c](../src/model.c) is independent of SDL, GL and
 Unicorn. `model_archive` and `model_open` borrow the input bytes.
 `model_decode` produces one mesh for a level, pose and camera octant.
 It keeps the original primitive order, flags, color words and group
-offsets. The viewer triangulates polygons only when drawing them.
+offsets. The free camera triangulates polygons only when drawing them.
+DOS trace playback can also reconstruct their original horizontal spans.
 
 ## Files and addressing
 
@@ -92,13 +93,13 @@ repeat their starting vertex at the end. Use comma and period in the
 viewer to inspect the group offset, flags and color for a draw index.
 Changing octants can change the primitive at that index.
 
-The low byte of the color word indexes 256 VGA RGB triples at
+The free camera uses the low color byte to index 256 VGA RGB triples at
 `VGRAPH + 0x4f3`. The blue-green aircraft ramp at indices 138–158
 matches the VGA DAC captured in Instant Action. Other entries change at
 runtime. Palette mode expands each channel from 0–63 to 0–255. Lit mode
 adds two-sided lighting for inspection. The free camera uses orthographic
-projection. Both modes use a depth buffer. Original culling, shading, high color
-bytes and special effects still need investigation.
+projection. Both free camera modes use a depth buffer. See below for the DOS
+player's color lookup and masking rules.
 
 ## Components and poses
 
@@ -166,9 +167,67 @@ length divided by Z, truncating toward zero. Vertical viewport tests
 set bits 5 and 6. Chase view here used a focal length of 318, center
 (160, 85) and rows 0–169.
 
+### Face selection and clipping
+
+[model_view.c](../src/model_view.c) emits a packet for each surviving
+polygon or line segment. The packet identifies a polygon by the
+payload offset of its count word. For a line it uses the offset of
+the first reference of that segment. This distinguishes consecutive
+edges even when they collapse to the same VGA pixel.
+
+* At `9101` bit 14 skips the group. Bit 1 dispatches to the line handler
+  at `9790`. Otherwise the handler at `a0ce` processes a polygon.
+  Both bytes of the color word pass through the table pointed to by
+  CS:2b50. Results go to CS:006a and CS:006c. The F-16 trace uses the
+  first for fill. The second can be used for outlines in other modes.
+* Bit 0 enables the polygon facing test. For the first three camera
+  points A, B and C, form (B−A) × (C−B). Routine `47b7` reduces the
+  signed components together before the dot product. If the largest
+  magnitude is at least 16384, divide by four, then by a further two
+  for each significant bit above bit 16. Truncate toward zero. A
+  negative dot with B rejects the face. Zero survives.
+* The near plane is Z = 2. If any transformed mesh point fails this
+  test, `a36d` walks all polygon edges, emitting the second endpoint
+  when inside. This rotates the list even on untouched polygons.
+  A nonzero intersection of the remaining vertex clip masks rejects
+  the primitive. Clip first against negative and positive Y, then
+  negative and positive X. Each boundary solves Z = ±2 times the
+  corresponding component. Interpolate the other component using
+  the larger change in depth or boundary coordinate.
+* Finally clip against the top and bottom screen rows. For polygons
+  the guest adds the truncated horizontal displacement to the outside
+  endpoint. Lines start at the first endpoint. These can differ by one
+  pixel. At `a257` for polygons and `97d3` for lines, CS:82ae points
+  into the workspace at the clipped points, still 16 bytes apart.
+
+### VGA spans
+
+[model_raster.c](../src/model_raster.c) handles the 320×200 player
+path. When the flag field masked by `0e00` equals `0400`, an unclipped
+quad can be rounded. Routine `2094` starts at the midpoint of edge
+AB and processes two halves meeting at the midpoint of CD. Each
+recursive step at `2273` splits a four-point path into two using
+integer midpoints. The leaf emits the last three points. The active
+depth at CS:0079 was zero or two during the replay.
+
+At `27f0` each directed edge writes one X per row to workspace
+`0b9a`, with two words per row. Downward edges write the first word,
+upward edges the second. Start at the upper endpoint and add a signed
+16.16 step, omitting the lower endpoint. Later edges overwrite earlier
+values. A face entirely on one row uses its minimum and maximum X.
+This preserves thin parts such as wings in chase view. At `0f5b` the
+recorder reads the first row and row count from CS:003e and CS:0040.
+
+The VGA driver sorts each pair and fills both endpoints. Flag `8000`
+uses an 8×8 bit mask at the workspace offset in CS:0050. The leftmost
+pixel uses the high bit. The canopy used alternating `55` and `aa`.
+The viewer batches these spans as GL rectangles in the original order
+without depth testing. For line segments it uses the major-axis walk
+observed at `7dbd:2267` in the loaded VGA driver.
+
 ### Comparing the results
 
-`--trace-player` writes one `F3D1` line per completed mesh list. Each
+`--trace-player` writes one `F3D2` line per completed mesh list. Each
 number is a four-digit hexadecimal word. The fields in order are
 
 1. Effective range, detail word, gear position, selected row offset,
@@ -179,13 +238,29 @@ number is a four-digit hexadecimal word. The fields in order are
    XYZ, followed for ordinary points by the clip word and, when the
    low five bits are clear, screen XY.
 4. Group count and the ordered offsets actually visited.
+5. For each of 256 indices, two words packing the lookup result and
+   the DAC red channel, then green and blue, high byte first. The DAC
+   is stored in index order. Apply the lookup when choosing the DAC
+   entry. The subdivision depth follows, then four words containing
+   the eight mask rows in order, high byte first.
+6. Word count of the remaining packet stream. Each packet gives the
+   payload cursor, remapped color word, vertex count and that many XY
+   pairs. Count two denotes a line segment. For a polygon the pairs
+   precede subdivision and are followed by the first fill row, row
+   count and two directional X coordinates for each row.
 
 The viewer checks each draw against the installed bundle before
-displaying it. It reports the first mismatch. A row is one invocation
+displaying it and reports the first mismatch. A draw is one invocation
 of the mesh renderer, which can include a preview during loading.
-The GL view uses the recovered camera-space coordinates and perspective
-with subpixel precision. It keeps viewer lighting and depth testing.
-The comparison covers selection, transformed coordinates, clip bits,
-integer projection and group traversal. Matrix construction from world
-state, polygon clipping, face rejection, palette remapping and final
-pixel coverage remain outside the check.
+The DOS style (`--palette` with `F3D2`) recomputes the geometry and
+scanlines from the model. The trace supplies camera and palette state
+and serves as the comparison for the computed results. The inspector
+outlines the clipped points before subdivision. A surviving primitive
+can still be covered by later primitives.
+
+Older `F3D1` traces end after field 4. They still verify selection,
+transforms, clip bits, projections and list traversal. All 3D inspection
+styles retain subpixel perspective and depth testing. World-to-camera
+construction, special effects, final VGA writes and line pixel coverage
+remain outside the comparison. The pixel rules here cover the observed
+F-16 path and may differ with another driver or aircraft.

@@ -10,8 +10,11 @@ typedef struct {
     FILE *file;
     unsigned segment, row, range, gear, detail, draws;
     unsigned count, cursor;
-    bool directional;
+    bool directional, failed, pending;
     uint16_t groups[512];
+    unsigned source, used;
+    uint16_t packets[8192];
 } PlayerTrace;
 
-void player_trace_block(PlayerTrace *t, uc_engine *cpu, const uint8_t *mem, uint32_t pc);
+void player_trace_block(PlayerTrace *t, uc_engine *cpu, const uint8_t *mem, const uint8_t dac[768],
+                        uint32_t pc);

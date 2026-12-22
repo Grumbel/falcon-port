@@ -156,6 +156,17 @@ static int open_file(int root, const char *name, int flags)
     return syscall(SYS_openat2, root, name, &how, sizeof how);
 }
 
+bool dos_exists(const Dos *d, const char *name)
+{
+    int fd = open_file(d->save, name, O_RDONLY);
+    if (fd < 0)
+        fd = open_file(d->root, name, O_RDONLY);
+    if (fd < 0)
+        return false;
+    close(fd);
+    return true;
+}
+
 static FILE *game_open(Dos *d, char *name, bool cd, bool create, bool writable, int handle)
 {
     d->copy_on_write[handle][0] = 0;

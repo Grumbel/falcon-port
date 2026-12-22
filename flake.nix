@@ -141,7 +141,7 @@
               runHook preBuild
               "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 epoxy openxr x11 unicorn) \
                 -I${opl3} -o falcon-sdl3 ${opl3}/opl3.c \
-                main.c cpu.c native.c panorama.c vr.c scene.c glutil.c clock.c joystick.c replay.c player_trace.c dos.c ems.c mz.c vga.c sound.c \
+                main.c cpu.c native.c panorama.c vr.c scene.c glutil.c clock.c joystick.c replay.c mission.c player_trace.c dos.c ems.c mz.c vga.c sound.c \
                 $(pkg-config --libs sdl3 epoxy openxr x11 unicorn) -lm
               runHook postBuild
             '';

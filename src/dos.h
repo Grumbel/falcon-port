@@ -46,4 +46,6 @@ static inline void put(uint8_t *p, uint16_t n)
 /* Writes go to a directory named saves, by default falcon-saves in the game. */
 bool dos_init(Dos *d, const char *path, const char *saves);
 void dos_close(Dos *d);
+/* A file at the root of drive C, saved or original. */
+bool dos_exists(const Dos *d, const char *name);
 bool dos_int(Dos *d, uc_engine *cpu, uint8_t *mem, Regs *r);

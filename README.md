@@ -32,6 +32,8 @@ nix run . -- "/path/to/Falcon Gold"
 - Press Esc through the intro and stop when the command center appears.
   Click **Instant Action** in the upper right to enter the F-16 cockpit.
   Hold the right arrow to bank.
+- `--mission LESSON1` goes straight to the cockpit of a Red Flag mission,
+  see [below](#red-flag-missions).
 - Press Alt+Enter to toggle fullscreen.
 - Press Scroll Lock to switch between the native and the original 3D
   graphics. `--classic` starts with the original. Without OpenGL 3.3
@@ -48,6 +50,22 @@ The host reads the game directory as drive C and the ISO 9660 image
 `game.gld` as drive D. It redirects writes to `falcon-saves/` inside the
 installation, keeping changes separate from the original files. Use
 `--saves DIR` for another location.
+
+## Red Flag missions
+
+Start any mission of the Red Flag list by name, including your own.
+
+```sh
+nix run . -- --mission LESSON1
+```
+
+The host takes the menus by itself in about 20 seconds. It ignores
+your input until the flight loads. Without a squadron it forms one in the
+save directory, otherwise it picks an existing one. The armament stays as
+stored in the mission.
+
+The missions are the `*.RFM` files in the game and save directories. Print
+them with `tools/rfm.py`, or read about the [format](docs/missions.md).
 
 ## Gamepad
 
@@ -188,7 +206,7 @@ The reference launcher also accepts a game directory. It starts
 `nix flake check` assembles small DOS programs and builds a test CD.
 It exercises MZ relocation, repeated divide exceptions, EMS banking,
 planar VGA, resolution changes, mouse callbacks, CD reads and save
-isolation without game data. The Unicorn patch lets Falcon handle
+isolation without game data. It also checks the mission names. The Unicorn patch lets Falcon handle
 successive divide overflows in its projection calculations. A separate
 viewer check decodes synthetic models, rejects invalid references and
 renders a triangle with software Mesa under both graphics profiles.

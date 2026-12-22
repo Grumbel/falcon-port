@@ -3,6 +3,7 @@
 #include "dos.h"
 #include "ems.h"
 #include "joystick.h"
+#include "mission.h"
 #include "replay.h"
 #include "mz.h"
 #include "vga.h"
@@ -56,6 +57,7 @@ typedef struct {
     Joystick joystick;
     SDL_Gamepad *gamepad; // Belongs to the main thread
     Replay replay;
+    Mission mission;
     PlayerTrace player;
     uint64_t start_ms;
     SceneCapture scene;
@@ -193,6 +195,8 @@ static bool bios(Host *h, unsigned num, Regs *r)
             h->replay.wait_open[0] = 0;
             h->replay.epoch = clock_ms();
         }
+        if (*h->dos.opened)
+            mission_opened(&h->mission, h->dos.opened);
         break;
     case 0x2f:
         if (r->ax == 0x1500) {
@@ -598,8 +602,19 @@ static void guest_event(Host *h, const SDL_Event *event)
     }
 }
 
+static bool is_input(const SDL_Event *e)
+{
+    return e->type >= SDL_EVENT_KEY_DOWN && e->type < SDL_EVENT_JOYSTICK_AXIS_MOTION;
+}
+
 static void events(Host *h)
 {
+    /* The way to a mission belongs to the host. Input of the player would
+       only lead it astray. */
+    bool guided = mission_active(&h->mission);
+    SDL_Event step;
+    while (mission_next(&h->mission, h->cpu, h->mem, clock_ms() - h->start_ms, h->window, &step))
+        guest_event(h, &step);
     while (h->replay.file && !*h->replay.wait_open &&
            clock_ms() - h->replay.epoch >= h->replay.at) {
         bool ok = true;
@@ -616,14 +631,17 @@ static void events(Host *h)
     if (h->in_vr) {
         Shared *s = &h->shared;
         SDL_LockMutex(s->lock);
-        while (!h->done && s->event_read != s->event_write)
-            guest_event(h, &s->events[s->event_read++ % SDL_arraysize(s->events)]);
+        while (!h->done && s->event_read != s->event_write) {
+            const SDL_Event *next = &s->events[s->event_read++ % SDL_arraysize(s->events)];
+            if (!guided || !is_input(next))
+                guest_event(h, next);
+        }
         SDL_UnlockMutex(s->lock);
         return;
     }
     while (!h->done && SDL_PollEvent(&e)) {
         gamepad_device(h, &e);
-        if (!window_key(h, &e))
+        if (!window_key(h, &e) && (!guided || !is_input(&e)))
             guest_event(h, &e);
     }
 }
@@ -1011,6 +1029,10 @@ static int run(Host *h, const char *dir, const char *saves)
                 dir);
         return 1;
     }
+    if (mission_active(&h->mission) && !dos_exists(&h->dos, h->mission.name)) {
+        fprintf(stderr, "No Red Flag mission %s in %s or its saves\n", h->mission.name, dir);
+        return 1;
+    }
     char *path = NULL;
     if (SDL_asprintf(&path, "%s/FALCONCD.EXE", dir) < 0)
         goto sdl_error;
@@ -1119,11 +1141,12 @@ int main(int argc, char **argv)
     h.height = 720;
     const char *replay = NULL, *trace = NULL, *saves = NULL;
     const char *usage =
-        "Usage: falcon-sdl3 [--replay FILE] [--snapshot MS PNG] [--screenshot MS PNG] "
-        "[--size WxH]\n                   [--vr] [--classic] [--saves DIR] [--trace-player FILE] "
-        "[--virtual-clock]\n                   "
-        "[--no-speckle] [GAME_DIRECTORY]\n"
+        "Usage: falcon-sdl3 [--mission NAME] [--replay FILE] [--snapshot MS PNG]\n"
+        "                   [--screenshot MS PNG] [--size WxH] [--vr] [--classic] [--saves DIR]\n"
+        "                   [--trace-player FILE] [--virtual-clock] [--no-speckle]\n"
+        "                   [GAME_DIRECTORY]\n"
         "Run Falcon 3.0 Gold from a GOG installation (default: local/Falcon Gold).\n"
+        "Use --mission to fly a Red Flag mission such as LESSON1, without the menus.\n"
         "Use --classic to start with the original 3D graphics. Scroll Lock switches.\n"
         "Use --no-speckle to leave out the marks on the ground at low altitude.\n"
         "Use --vr for an OpenXR headset. Pause recenters the view.\n"
@@ -1168,6 +1191,9 @@ int main(int argc, char **argv)
             if (sscanf(argv[i++], "%f,%f%c", &h.look[0], &h.look[1], &extra) != 2)
                 goto invalid;
             h.wide = true;
+        } else if (!strcmp(arg, "--mission") && i < argc) {
+            if (!mission_init(&h.mission, argv[i++]))
+                goto invalid;
         } else if (!strcmp(arg, "--saves") && i < argc)
             saves = argv[i++];
         else if (!strcmp(arg, "--replay") && i < argc)

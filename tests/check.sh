@@ -17,6 +17,21 @@ timeout 15s falcon-sdl3 --replay mouse.txt game
 test "$(cat game/falcon-saves/SAVE.DAT)" = TEST
 test "$(cat game/SAVE.DAT)" = BASE
 
+# Missions are found in both directories, in any case and with or without
+# the suffix.
+for name in e F.rfm; do
+    timeout 15s falcon-sdl3 --mission "$name" --snapshot 200 mission.png game
+done
+if falcon-sdl3 --mission missing game 2> error.log; then
+    echo "Missing mission accepted" >&2
+    exit 1
+fi
+grep -q '^No Red Flag mission MISSING.RFM' error.log
+if falcon-sdl3 --mission ../outside game 2> error.log; then
+    echo "Mission outside the game accepted" >&2
+    exit 1
+fi
+
 # The bottom-right pixels come from different rows of the same VGA page.
 nasm -f bin "$2" -o game/FALCONCD.EXE
 timeout 15s falcon-sdl3 --snapshot 200 logo.png game

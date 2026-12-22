@@ -30,7 +30,4 @@ gogdl --auth-config-path "$auth" download 1443160656 --build 52095451761007213 \
 
 # Check the reference binaries even if GOG falls back to a newer build.
 cd -- "$game"
-sha256sum --check <<'EOF'
-01c190669084a3047c01688303baf39329e7c68ffb576aa3a9e272da4ea428d8  FALCONCD.EXE
-4c5122c4c73feb750f90ef8e6872ed60d764657b06ea8ea58540c504cead9abb  game.gld
-EOF
+sha256sum --check "$reference"

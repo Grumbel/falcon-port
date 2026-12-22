@@ -19,9 +19,17 @@
             text = builtins.readFile ./tools/falcon.sh;
           };
 
+          extract = pkgs.writeShellApplication {
+            name = "falcon-extract";
+            runtimeInputs = [ pkgs.coreutils pkgs.innoextract ];
+            runtimeEnv.reference = ./tools/reference.sha256;
+            text = builtins.readFile ./tools/extract.sh;
+          };
+
           download = pkgs.writeShellApplication {
             name = "falcon-download";
             runtimeInputs = [ pkgs.coreutils pkgs.gogdl ];
+            runtimeEnv.reference = ./tools/reference.sha256;
             text = builtins.readFile ./tools/download.sh;
           };
 

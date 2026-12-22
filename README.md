@@ -31,9 +31,22 @@ press Enter. The F-16 cockpit should appear with a working HUD and radar.
 
 ## Get the game files
 
-`GOG_Galaxy_Falcon_Gold.exe` is a small Galaxy downloader. Its Windows
-version resource identifies Falcon Gold as GOG product `1443160656`.
-The actual DOS files come from GOG.
+Place the GOG offline installer `setup_falcon_gold_3.05_(28044).exe`
+one directory above this checkout. Extract it once with
+
+```sh
+nix run .#extract
+```
+
+This verifies the DOS executable and CD image against the hashes in
+`tools/reference.sha256`. It refuses to overwrite an existing installation.
+You can supply both paths explicitly.
+
+```sh
+nix run .#extract -- "/path/to/installer.exe" "/path/to/Falcon Gold"
+```
+
+### Alternative download via Heroic
 
 Sign in to Heroic with a GOG account that owns Falcon Gold, then run
 

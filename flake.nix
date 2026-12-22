@@ -59,6 +59,20 @@
             done
             touch "$out"
           '';
+          native = pkgs.runCommandCC "falcon-native-test" {
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            inherit (packages.falcon-sdl3) buildInputs;
+            SDL_VIDEO_DRIVER = "offscreen";
+            LIBGL_ALWAYS_SOFTWARE = "1";
+            MESA_SHADER_CACHE_DISABLE = "true";
+            __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+          } ''
+            "$CC" -std=c17 -Wall -Wextra -UNDEBUG $(pkg-config --cflags sdl3 epoxy unicorn) -I${./src} \
+              ${./tests/native.c} ${./src}/{native,glutil,scene,vga}.c \
+              $(pkg-config --libs sdl3 epoxy unicorn) -lm -o test-native
+            ./test-native
+            touch "$out"
+          '';
           host = pkgs.runCommand "falcon-host-test" {
             nativeBuildInputs = [ packages.falcon-sdl3 pkgs.cdrkit pkgs.nasm pkgs.imagemagick ];
           } ''
@@ -87,7 +101,7 @@
               runHook preBuild
               "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 epoxy freetype2) \
                 -DVIEWER_FONT='"${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf"' \
-                -o falcon-viewer model.c model_view.c model_raster.c viewer/main.c viewer/render.c viewer/trace.c \
+                -o falcon-viewer model.c model_view.c model_raster.c glutil.c viewer/main.c viewer/render.c viewer/trace.c \
                 $(pkg-config --libs sdl3 epoxy freetype2) -lm
               runHook postBuild
             '';
@@ -103,13 +117,13 @@
             src = ./src;
             strictDeps = true;
             nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [ pkgs.sdl3 unicorn ];
+            buildInputs = [ pkgs.sdl3 pkgs.libepoxy unicorn ];
             buildPhase = ''
               runHook preBuild
-              "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn) \
+              "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 epoxy unicorn) \
                 -I${opl3} -o falcon-sdl3 ${opl3}/opl3.c \
-                main.c replay.c player_trace.c dos.c ems.c mz.c vga.c sound.c \
-                $(pkg-config --libs sdl3 unicorn)
+                main.c native.c scene.c glutil.c clock.c replay.c player_trace.c dos.c ems.c mz.c vga.c sound.c \
+                $(pkg-config --libs sdl3 epoxy unicorn) -lm
               runHook postBuild
             '';
             installPhase = ''

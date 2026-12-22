@@ -2,9 +2,10 @@
 
 The Linux host runs the original 16-bit `FALCONCD.EXE` in Unicorn.
 C code handles DOS and BIOS calls, timers, expanded memory, VGA and
-sound hardware. SDL3 presents the game at a 4:3 aspect ratio, plays
-audio and handles the keyboard and mouse. The flight model, game logic
-and 3D rendering still run in the original executable.
+sound hardware. SDL3 plays audio and handles the keyboard and mouse.
+The flight model and game logic run in the original executable. OpenGL
+draws the 3D world at the resolution of the window, behind the original
+cockpit and HUD pixels.
 
 The opening Spectrum HoloByte logo uses 320×400 pixels. Falcon changes
 the VGA scanline repetition within mode 13h to switch between that
@@ -31,13 +32,17 @@ nix run . -- "/path/to/Falcon Gold"
   Click **Instant Action** in the upper right to enter the F-16 cockpit.
   Hold the right arrow to bank.
 - Press Alt+Enter to toggle fullscreen.
+- Press Scroll Lock to switch between the native and the original 3D
+  graphics. `--classic` starts with the original. Without OpenGL 3.3
+  the game falls back to it.
 - The original settings can leave the game silent. In **System Setup**,
   select **SNDBLASTER** under **Sound and Music**, turn **Music** on
   and select **Done**.
 
 The host reads the game directory as drive C and the ISO 9660 image
 `game.gld` as drive D. It redirects writes to `falcon-saves/` inside the
-installation, keeping changes separate from the original files.
+installation, keeping changes separate from the original files. Use
+`--saves DIR` for another location.
 
 ## Inspect 3D models
 
@@ -76,8 +81,7 @@ SDL_VIDEO_DRIVER=offscreen nix run .#viewer -- \
 ```
 
 See [model format notes](docs/models.md) for the archive list,
-offsets, rendering assumptions and unsupported records. The viewer
-leaves the DOS renderer and the game files unchanged.
+offsets, rendering assumptions and unsupported records.
 
 ### Compare a player draw with DOS
 
@@ -133,6 +137,7 @@ isolation without game data. The Unicorn patch lets Falcon handle
 successive divide overflows in its projection calculations. A separate
 viewer check decodes synthetic models, rejects invalid references and
 renders a triangle with software Mesa under both graphics profiles.
+Another check composites a synthetic scene with VGA pixels.
 
 With the game installed, capture an Instant Action frame headlessly.
 
@@ -148,7 +153,11 @@ then start from the next successful DOS open of that file. Use uppercase
 paths without a drive letter and with forward slashes.
 
 The snapshot timer always starts at launch. It saves the active VGA
-resolution before aspect correction and exits.
+resolution before aspect correction. `--screenshot` saves the window
+instead and needs `SDL_VIDEO_DRIVER=offscreen` for native graphics
+without a display. Both can be repeated in time order, the last one
+exits. `--size 1920x1440` sets the window size. Add `--virtual-clock`
+to get the same frames on every run, see [native 3D graphics](docs/renderer.md).
 Use `--snapshot 9000 local/logo.png` without a replay to capture the
 320×400 logo. Set `FALCON_TRACE=1` to log resolution changes,
 interrupts, file access and input events.
@@ -160,7 +169,7 @@ Linux. The audio code uses Nuked OPL3 for FM synthesis and SDL streams
 for Sound Blaster samples. FM music has been captured through SDL's
 disk driver. Digitized speech and full campaigns still need testing.
 Joystick input, multiplayer, Roland MIDI and PC speaker emulation are
-unsupported. Native rendering in the game and VR remain future work.
+unsupported. VR remains future work.
 
 ## Get the game files
 

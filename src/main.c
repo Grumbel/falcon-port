@@ -1,4 +1,5 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+#include "clock.h"
 #include "dos.h"
 #include "ems.h"
 #include "replay.h"
@@ -7,9 +8,17 @@
 #include "sound.h"
 #include "keyboard.h"
 #include "player_trace.h"
+#include "native.h"
 #include <SDL3/SDL.h>
+#include <epoxy/gl.h>
 #include <stdlib.h>
 #include <string.h>
+
+typedef struct {
+    uint64_t ms;
+    const char *path;
+    bool window; // Otherwise the VGA page
+} Capture;
 
 typedef struct {
     uc_engine *cpu;
@@ -20,9 +29,14 @@ typedef struct {
     Replay replay;
     PlayerTrace player;
     uint64_t start_ms;
+    SceneCapture scene;
     SDL_Window *window;
-    SDL_Renderer *renderer;
+    int width, height;
+    SDL_GLContext gl;       // Native 3D graphics
+    SDL_Renderer *renderer; // Original pixels only, without OpenGL
+    bool classic;
     SDL_Texture *texture;
+    int page_height;
     Vga vga;
     uint8_t mode;
     uint64_t next_frame, next_tick, period;
@@ -32,8 +46,8 @@ typedef struct {
     unsigned irq;
     bool done;
     int result;
-    uint64_t snapshot_ms;
-    const char *snapshot;
+    Capture captures[64];
+    unsigned capture, capture_count;
     int mouse_x, mouse_y, buttons;
     uint16_t keys[64];
     unsigned front, back;
@@ -144,7 +158,7 @@ static bool bios(Host *h, unsigned num, Regs *r)
             return false;
         if (*h->replay.wait_open && !strcmp(h->replay.wait_open, h->dos.opened)) {
             h->replay.wait_open[0] = 0;
-            h->replay.epoch = SDL_GetTicks();
+            h->replay.epoch = clock_ms();
         }
         break;
     case 0x2f:
@@ -255,14 +269,14 @@ static uint32_t in_port(uc_engine *cpu, uint32_t port, int size, void *user)
     switch (port) {
     case 0x3da:
     case 0x3ba:
-        return SDL_GetTicksNS() % 14285714 < 1200000 ? 9 : 0;
+        return clock_ns() % 14285714 < 1200000 ? 9 : 0;
     case 0x60:
         return h->scan;
     case 0x201:
         return 0xff;
 
     case 0x40:
-        return (SDL_GetTicksNS() * 1193182 / 1000000000) & 255;
+        return (clock_ns() * 1193182 / 1000000000) & 255;
     case 0x220:
     case 0x228:
     case 0x388:
@@ -284,6 +298,8 @@ static void out_port(uc_engine *cpu, uint32_t port, int size, uint32_t value, vo
     if (port >= 0x3c0 && port <= 0x3df) {
         for (int i = 0; i < size; i++)
             vga_out(&h->vga, port + i, value >> (8 * i));
+        if (port + size > 0x3d5 && port <= 0x3d5 && (h->vga.index[2] & ~1) == 0x0c)
+            scene_flip(&h->scene);
         return;
     }
 
@@ -299,44 +315,136 @@ static void out_port(uc_engine *cpu, uint32_t port, int size, uint32_t value, vo
             if (div)
                 h->sound.pit_rate = 1193182 / div;
             h->period = (div ? div : 65536) * SDL_NS_PER_SECOND / 1193182;
-            h->next_tick = SDL_GetTicksNS() + h->period;
+            h->next_tick = clock_ns() + h->period;
         } else
             h->pit_low = value;
         h->pit_high = !h->pit_high;
         break;
     default:
-        sound_out(&h->sound, cpu, port, value, SDL_GetTicksNS());
+        sound_out(&h->sound, cpu, port, value, clock_ns());
         break;
     }
 }
 
-static bool present(Host *h, bool capture)
+static bool save_page(Host *h, const char *path)
 {
-    int height = vga_height(&h->vga);
+    SDL_Surface *s = SDL_CreateSurface(VGA_WIDTH, vga_height(&h->vga), SDL_PIXELFORMAT_ARGB8888);
+    if (!s)
+        return false;
+    vga_render(&h->vga, s->pixels, s->pitch / sizeof(uint32_t));
+    bool ok = SDL_SavePNG(s, path);
+    SDL_DestroySurface(s);
+    return ok;
+}
+
+static bool save_window(const char *path, int width, int height)
+{
+    SDL_Surface *s = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
+    if (!s)
+        return false;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, s->pixels);
+    bool ok = SDL_FlipSurface(s, SDL_FLIP_VERTICAL) && SDL_SavePNG(s, path);
+    SDL_DestroySurface(s);
+    return ok;
+}
+
+static bool present_native(Host *h, const char *screenshot)
+{
+    int width, height;
+    if (!SDL_GetWindowSizeInPixels(h->window, &width, &height))
+        return false;
+    SDL_FRect box = display_box(width, height);
+    NativeArea area = {box.x, box.y, box.w, box.h};
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    const Scene *scene = native_update(&h->vga, &h->scene);
+    if (h->classic)
+        scene = NULL;
+    if (scene)
+        native_scene(scene, area);
+    native_overlay(scene, area);
+    if (screenshot && !save_window(screenshot, width, height))
+        return false;
+    GLenum e = glGetError();
+    if (e != GL_NO_ERROR)
+        return SDL_SetError("OpenGL error 0x%x", e);
+    return SDL_GL_SwapWindow(h->window);
+}
+
+static bool present_classic(Host *h, const char *screenshot)
+{
+    int height = vga_height(&h->vga), w, h_px;
     if (!h->texture || h->texture->h != height) {
-        if (h->dos.trace)
-            fprintf(stderr, "VGA %dx%d CRTC[09]=%02x\n", VGA_WIDTH, height, h->vga.crtc[9]);
         SDL_DestroyTexture(h->texture);
         h->texture = SDL_CreateTexture(h->renderer, SDL_PIXELFORMAT_ARGB8888,
                                        SDL_TEXTUREACCESS_STREAMING, VGA_WIDTH, height);
         if (!h->texture || !SDL_SetTextureScaleMode(h->texture, SDL_SCALEMODE_NEAREST))
             return false;
     }
-    SDL_Surface *frame;
-    if (!SDL_LockTextureToSurface(h->texture, NULL, &frame))
+    void *pixels;
+    int pitch;
+    if (!SDL_LockTexture(h->texture, NULL, &pixels, &pitch))
         return false;
-    vga_render(&h->vga, frame->pixels, frame->pitch / sizeof(uint32_t));
-    bool ok = !capture || SDL_SavePNG(frame, h->snapshot);
+    vga_render(&h->vga, pixels, pitch / sizeof(uint32_t));
     SDL_UnlockTexture(h->texture);
-    return ok && SDL_RenderClear(h->renderer) &&
-           SDL_RenderTexture(h->renderer, h->texture, NULL, NULL) && SDL_RenderPresent(h->renderer);
+    if (!SDL_GetRenderOutputSize(h->renderer, &w, &h_px))
+        return false;
+    SDL_FRect box = display_box(w, h_px);
+    if (!SDL_RenderClear(h->renderer) || !SDL_RenderTexture(h->renderer, h->texture, NULL, &box))
+        return false;
+    if (screenshot) {
+        SDL_Surface *s = SDL_RenderReadPixels(h->renderer, NULL);
+        bool ok = s && SDL_SavePNG(s, screenshot);
+        SDL_DestroySurface(s);
+        if (!ok)
+            return false;
+    }
+    return SDL_RenderPresent(h->renderer);
+}
+
+static bool present(Host *h, const char *screenshot)
+{
+    int height = vga_height(&h->vga);
+    if (h->dos.trace && h->page_height != height)
+        fprintf(stderr, "VGA %dx%d CRTC[09]=%02x\n", VGA_WIDTH, height, h->vga.crtc[9]);
+    h->page_height = height;
+    return h->gl ? present_native(h, screenshot) : present_classic(h, screenshot);
+}
+
+/* Prefer OpenGL. Without it the original pixels still work. */
+static bool open_window(Host *h)
+{
+    const char *title = "Falcon 3.0 Gold";
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
+    h->window = SDL_CreateWindow(title, h->width, h->height, flags | SDL_WINDOW_OPENGL);
+    if (h->window && (h->gl = SDL_GL_CreateContext(h->window))) {
+        SDL_GL_SetSwapInterval(0); // Never block the emulation.
+        if (native_init()) {
+            if (h->dos.trace)
+                fprintf(stderr, "OpenGL %s\n", (const char *)glGetString(GL_RENDERER));
+            return true;
+        }
+        SDL_SetError("Cannot set up the native renderer");
+        SDL_GL_DestroyContext(h->gl);
+        h->gl = NULL;
+    }
+    fprintf(stderr, "No OpenGL 3.3, using the original 3D graphics: %s\n", SDL_GetError());
+    SDL_DestroyWindow(h->window);
+    h->window = SDL_CreateWindow(title, h->width, h->height, flags);
+    return h->window && (h->renderer = SDL_CreateRenderer(h->window, NULL));
 }
 
 static void events(Host *h)
 {
     while (h->replay.file && !*h->replay.wait_open &&
-           SDL_GetTicks() - h->replay.epoch >= h->replay.at) {
-        if (!SDL_PushEvent(&h->replay.event) || !replay_next(&h->replay, h->renderer)) {
+           clock_ms() - h->replay.epoch >= h->replay.at) {
+        if (!SDL_PushEvent(&h->replay.event) || !replay_next(&h->replay, h->window)) {
             stop(h, 1);
             return;
         }
@@ -358,6 +466,10 @@ static void events(Host *h)
                         h->window, !(SDL_GetWindowFlags(h->window) & SDL_WINDOW_FULLSCREEN));
                 continue;
             }
+            if (e.key.scancode == SDL_SCANCODE_SCROLLLOCK) {
+                h->classic ^= e.key.down;
+                continue;
+            }
             unsigned sc = e.key.scancode;
             uint8_t scan = sc < SDL_arraysize(scan_table) ? scan_table[sc] : 0;
             if (!scan)
@@ -371,12 +483,16 @@ static void events(Host *h)
                 ((!!(e.key.mod & SDL_KMOD_CTRL)) << 2) | ((!!(e.key.mod & SDL_KMOD_ALT)) << 3);
         }
         if (e.type == SDL_EVENT_MOUSE_MOTION) {
-            SDL_ConvertEventToRenderCoordinates(h->renderer, &e);
+            int w, height;
+            SDL_GetWindowSize(h->window, &w, &height);
+            SDL_FRect box = display_box(w, height);
+            if (box.w < 1 || box.h < 1)
+                continue;
             h->mouse_events |= 1;
-            h->mouse_dx += e.motion.xrel;
-            h->mouse_dy += e.motion.yrel * 2;
-            h->mouse_x = SDL_clamp((int)e.motion.x * 2, 0, 639);
-            h->mouse_y = SDL_clamp((int)(e.motion.y * 200 / 240), 0, 199);
+            h->mouse_dx += e.motion.xrel * 320 / box.w;
+            h->mouse_dy += e.motion.yrel * 480 / box.h;
+            h->mouse_x = SDL_clamp((int)((e.motion.x - box.x) * 320 / box.w) * 2, 0, 639);
+            h->mouse_y = SDL_clamp((int)((e.motion.y - box.y) * 200 / box.h), 0, 199);
             if (h->dos.trace)
                 fprintf(stderr, "mouse %d %d mask %x\n", h->mouse_x, h->mouse_y, h->mouse_mask);
         }
@@ -395,32 +511,36 @@ static void events(Host *h)
     }
 }
 
-static void block(uc_engine *cpu, uint64_t pc, uint32_t size, void *user)
+static void poll(Host *h, uc_engine *cpu, uint64_t pc)
 {
-    Host *h = user;
-    (void)size;
-    if (h->player.file)
-        player_trace_block(&h->player, cpu, h->mem, h->vga.dac, pc);
-    if (++h->blocks % 2048)
-        return;
-    uint64_t now = SDL_GetTicksNS();
+    uint64_t now = clock_ns();
     if (now >= h->next_frame) {
         sound_flush(&h->sound, now);
         events(h);
         if (h->done)
             return;
-        bool capture = h->snapshot && SDL_GetTicks() - h->start_ms >= h->snapshot_ms;
-        if (h->mode == 19 && !present(h, capture)) {
+        // Nobody watches a virtual clock.
+        bool ok = h->mode != 19 || clock_virtual || present(h, NULL);
+        while (ok && h->capture < h->capture_count &&
+               clock_ms() - h->start_ms >= h->captures[h->capture].ms) {
+            const Capture *c = &h->captures[h->capture++];
+            if (h->mode != 19) {
+                fprintf(stderr, "No VGA graphics for %s\n", c->path);
+                stop(h, 1);
+                return;
+            }
+            ok = c->window ? present(h, c->path) : save_page(h, c->path);
+            if (ok && h->capture == h->capture_count) {
+                stop(h, 0);
+                return;
+            }
+        }
+        if (!ok) {
             fprintf(stderr, "Render failed: %s\n", SDL_GetError());
             stop(h, 1);
             return;
         }
         h->next_frame = now + SDL_NS_PER_SECOND / 70;
-        if (capture) {
-            fprintf(stderr, "Frame at %05lx mode %x\n", (unsigned long)pc, h->mode);
-            stop(h, h->mode == 19 ? 0 : 1);
-            return;
-        }
     }
     unsigned ticks = (now / 1000) * 1193182 / 65536000000ull;
     put(h->mem + 0x46c, ticks);
@@ -458,6 +578,21 @@ static void block(uc_engine *cpu, uint64_t pc, uint32_t size, void *user)
         h->resume = pc;
         uc_emu_stop(cpu);
     }
+}
+
+static void block(uc_engine *cpu, uint64_t pc, uint32_t size, void *user)
+{
+    Host *h = user;
+    (void)size;
+    clock_step();
+    if (++h->blocks % 2048 == 0) {
+        poll(h, cpu, pc);
+        if (h->done || h->irq)
+            return; // The guest has yet to run this block.
+    }
+    if (h->player.file)
+        player_trace_block(&h->player, cpu, h->mem, h->vga.dac, pc);
+    scene_block(&h->scene, cpu, h->mem, pc);
 }
 
 static void enter_irq(Host *h)
@@ -511,9 +646,9 @@ static void enter_irq(Host *h)
     h->irq = 0;
 }
 
-static int run(Host *h, const char *dir)
+static int run(Host *h, const char *dir, const char *saves)
 {
-    if (!dos_init(&h->dos, dir)) {
+    if (!dos_init(&h->dos, dir, saves)) {
         fprintf(stderr,
                 "Expected Falcon Gold with game.gld and writable saves in %s.\n"
                 "Run nix run .#extract or pass an installed game directory.\n",
@@ -563,13 +698,9 @@ static int run(Host *h, const char *dir)
     put(psp + 0x2c, 0x700);
     const char env[] = "COMSPEC=C:\\COMMAND.COM\0BLASTER=A220 I7 D1 T3\0\0\1\0C:\\FALCONCD.EXE";
     memcpy(m + 0x7000, env, sizeof env);
-    if (!SDL_Init(SDL_INIT_VIDEO) ||
-        !SDL_CreateWindowAndRenderer("Falcon 3.0 Gold", 960, 720, SDL_WINDOW_RESIZABLE, &h->window,
-                                     &h->renderer))
+    if (!SDL_Init(SDL_INIT_VIDEO) || !open_window(h))
         goto sdl_error;
-    if (!SDL_SetRenderLogicalPresentation(h->renderer, 320, 240,
-                                          SDL_LOGICAL_PRESENTATION_LETTERBOX))
-        goto sdl_error;
+    scene_init(&h->scene, &h->vga.tag);
     uc_engine *cpu = NULL;
     uc_err e = uc_open(UC_ARCH_X86, UC_MODE_16, &cpu);
     h->cpu = cpu;
@@ -591,11 +722,11 @@ static int run(Host *h, const char *dir)
         (e = uc_hook_add(cpu, &hook, UC_HOOK_BLOCK, block, h, 1, 0)))
         goto error;
     SDL_HideCursor();
-    if (h->replay.file && !replay_next(&h->replay, h->renderer))
+    if (h->replay.file && !replay_next(&h->replay, h->window))
         return 1;
-    h->replay.epoch = h->start_ms = SDL_GetTicks();
+    h->replay.epoch = h->start_ms = clock_ms();
     h->period = 65536 * SDL_NS_PER_SECOND / 1193182;
-    h->next_tick = SDL_GetTicksNS() + h->period;
+    h->next_tick = clock_ns() + h->period;
     h->resume = addr(entry.cs, entry.ip);
     while (!h->done) {
         e = uc_emu_start(cpu, h->resume, RAM, 0, 0);
@@ -629,13 +760,21 @@ int main(int argc, char **argv)
     h.sound.pit_rate = 11025;
     h.sound.rate = 11025;
     h.sound.block_samples = 1;
-    const char *replay = NULL, *trace = NULL;
+    h.width = 960;
+    h.height = 720;
+    const char *replay = NULL, *trace = NULL, *saves = NULL;
     const char *usage =
-        "Usage: falcon-sdl3 [--replay FILE] [--snapshot MS PNG] [--trace-player FILE] "
+        "Usage: falcon-sdl3 [--replay FILE] [--snapshot MS PNG] [--screenshot MS PNG] "
+        "[--size WxH]\n                   [--classic] [--saves DIR] [--trace-player FILE] "
+        "[--virtual-clock] "
         "[GAME_DIRECTORY]\n"
         "Run Falcon 3.0 Gold from a GOG installation (default: local/Falcon Gold).\n"
-        "Use --replay to send timed SDL events and --snapshot to save a frame and exit.\n"
-        "Use --trace-player to record F-16 draws in a new file for falcon-viewer.\n";
+        "Use --classic to start with the original 3D graphics. Scroll Lock switches.\n"
+        "Use --saves to keep changes in another directory than falcon-saves in the game.\n"
+        "Use --replay to send timed SDL events and --snapshot to save a VGA page.\n"
+        "Use --screenshot to save the window. Repeat either in time order. The last one exits.\n"
+        "Use --trace-player to record F-16 draws in a new file for falcon-viewer.\n"
+        "Use --virtual-clock for reproducible replays that ignore the wall clock.\n";
     int i = 1;
     while (i < argc && argv[i][0] == '-') {
         const char *arg = argv[i++];
@@ -645,13 +784,26 @@ int main(int argc, char **argv)
             fputs(usage, stdout);
             return 0;
         }
-        if (!strcmp(arg, "--snapshot") && i + 1 < argc) {
+        bool window = !strcmp(arg, "--screenshot");
+        if ((window || !strcmp(arg, "--snapshot")) && i + 1 < argc) {
             char *end;
-            h.snapshot_ms = strtoul(argv[i++], &end, 10);
-            if (*end || !h.snapshot_ms || h.snapshot_ms > UINT32_MAX)
+            uint64_t ms = strtoul(argv[i++], &end, 10);
+            if (*end || !ms || ms > UINT32_MAX || h.capture_count == SDL_arraysize(h.captures) ||
+                (h.capture_count && ms < h.captures[h.capture_count - 1].ms))
                 goto invalid;
-            h.snapshot = argv[i++];
-        } else if (!strcmp(arg, "--replay") && i < argc)
+            h.captures[h.capture_count++] = (Capture){ms, argv[i++], window};
+        } else if (!strcmp(arg, "--size") && i < argc) {
+            char extra;
+            if (sscanf(argv[i++], "%dx%d%c", &h.width, &h.height, &extra) != 2 || h.width < 160 ||
+                h.height < 120 || h.width > 16384 || h.height > 16384)
+                goto invalid;
+        } else if (!strcmp(arg, "--virtual-clock"))
+            clock_virtual = true;
+        else if (!strcmp(arg, "--classic"))
+            h.classic = true;
+        else if (!strcmp(arg, "--saves") && i < argc)
+            saves = argv[i++];
+        else if (!strcmp(arg, "--replay") && i < argc)
             replay = argv[i++];
         else if (!strcmp(arg, "--trace-player") && i < argc)
             trace = argv[i++];
@@ -670,7 +822,7 @@ int main(int argc, char **argv)
             fclose(h.replay.file);
         return 1;
     }
-    int result = run(&h, i < argc ? argv[i] : "local/Falcon Gold");
+    int result = run(&h, i < argc ? argv[i] : "local/Falcon Gold", saves);
     if (h.replay.file)
         fclose(h.replay.file);
     if (h.player.file) {
@@ -687,6 +839,10 @@ int main(int argc, char **argv)
     free(h.mem);
     dos_close(&h.dos);
     sound_destroy(&h.sound);
+    if (h.gl) {
+        native_quit();
+        SDL_GL_DestroyContext(h.gl);
+    }
     SDL_DestroyTexture(h.texture);
     SDL_DestroyRenderer(h.renderer);
     SDL_DestroyWindow(h.window);

@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 #define _GNU_SOURCE
 #include "dos.h"
+#include "clock.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -13,7 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
-bool dos_init(Dos *d, const char *path)
+bool dos_init(Dos *d, const char *path, const char *saves)
 {
     d->root = open(path, O_DIRECTORY | O_RDONLY);
     if (d->root < 0)
@@ -36,9 +37,12 @@ bool dos_init(Dos *d, const char *path)
     if (word(volume + 128) != 2048 || memcmp(volume + 40, "FALCONGOLD", 10) ||
         (uint64_t)sectors * 2048 > d->cd_size)
         return false;
-    if (mkdirat(d->root, "falcon-saves", 0700) < 0 && errno != EEXIST)
+    int parent = saves ? AT_FDCWD : d->root;
+    if (!saves)
+        saves = "falcon-saves";
+    if (mkdirat(parent, saves, 0700) < 0 && errno != EEXIST)
         return false;
-    d->save = openat(d->root, "falcon-saves", O_DIRECTORY | O_RDONLY | O_NOFOLLOW);
+    d->save = openat(parent, saves, O_DIRECTORY | O_RDONLY | O_NOFOLLOW);
     if (d->save < 0)
         return false;
     d->blocks[PSP] = END_SEG - PSP;
@@ -321,7 +325,8 @@ bool dos_int(Dos *d, uc_engine *cpu, uint8_t *mem, Regs *r)
         break;
     case 0x2a:
     case 0x2c: {
-        time_t t = time(NULL);
+        // Noon, 1 January 1992 UTC, for reproducible replays.
+        time_t t = clock_virtual ? 694267200 + (time_t)(clock_ms() / 1000) : time(NULL);
         struct tm tm;
         localtime_r(&t, &tm);
         if (fn == 0x2a) {

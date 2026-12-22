@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
 #include "sound.h"
+#include "clock.h"
 
 /* The stream lock serializes the synthesizer with guest port writes. */
 static void SDLCALL mix_fm(void *arg, SDL_AudioStream *stream, int bytes, int total)
@@ -210,7 +211,7 @@ static void dsp_write(Sound *sound, uc_engine *cpu, uint8_t value, uint64_t now)
 unsigned sound_in(Sound *sound, unsigned port)
 {
     if (port == 0x388 || port == 0x228 || port == 0x220)
-        return sound->overflow && SDL_GetTicksNS() >= sound->overflow ? 0xc6 : 6;
+        return sound->overflow && clock_ns() >= sound->overflow ? 0xc6 : 6;
     if (port == 0x22e)
         return sound->responses ? 0x80 : 0;
     if (port == 0x22a && sound->responses)

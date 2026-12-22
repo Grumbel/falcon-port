@@ -2,12 +2,18 @@
 #include "replay.h"
 #include <string.h>
 
+SDL_FRect display_box(int width, int height)
+{
+    int w = SDL_min(width, height * 4 / 3), h = SDL_min(height, width * 3 / 4);
+    return (SDL_FRect){(width - w) / 2, (height - h) / 2, w, h};
+}
+
 /* Read one input event ahead. Positions in a replay use Falcon pixels,
    independent of the window size and letterboxing. */
-bool replay_next(Replay *r, SDL_Renderer *renderer)
+bool replay_next(Replay *r, SDL_Window *target)
 {
     char line[256];
-    SDL_WindowID window = SDL_GetWindowID(SDL_GetRenderWindow(renderer));
+    SDL_WindowID window = SDL_GetWindowID(target);
     while (fgets(line, sizeof line, r->file)) {
         r->line++;
         char command[16], arg[64], extra;
@@ -29,8 +35,13 @@ bool replay_next(Replay *r, SDL_Renderer *renderer)
                 goto invalid;
             r->event.motion.type = SDL_EVENT_MOUSE_MOTION;
             r->event.motion.windowID = window;
-            return SDL_RenderCoordinatesToWindow(renderer, x + 0.5f, (y + 0.5f) * 1.2f,
-                                                 &r->event.motion.x, &r->event.motion.y);
+            int width, height;
+            if (!SDL_GetWindowSize(target, &width, &height))
+                return false;
+            SDL_FRect box = display_box(width, height);
+            r->event.motion.x = box.x + (x + 0.5f) * box.w / 320;
+            r->event.motion.y = box.y + (y + 0.5f) * box.h / 200;
+            return true;
         }
         bool down = !strcmp(command, "down");
         if (!down && strcmp(command, "up"))

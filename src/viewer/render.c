@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
 #include "render.h"
+#include "../glutil.h"
 
 #include <SDL3/SDL.h>
 #include <epoxy/gl.h>
@@ -9,6 +10,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 typedef struct {
     ModelPoint pos;
@@ -21,28 +23,6 @@ static GLint transform;
 static Vertex batch[4096];
 static unsigned used;
 static GLenum mode;
-
-static GLuint shader(GLenum stage, bool es, const char *body)
-{
-    const char *src[] = {es ? "#version 100\n" : "#version 330 core\n",
-                         es && stage == GL_FRAGMENT_SHADER ? "precision mediump float;\n" : "",
-                         es ? "#define INPUT attribute\n#define OUTPUT varying mediump\n"
-                            : "#define INPUT in\n#define OUTPUT out\n",
-                         body};
-    GLuint id = glCreateShader(stage);
-    glShaderSource(id, SDL_arraysize(src), src, NULL);
-    glCompileShader(id);
-    GLint ok;
-    glGetShaderiv(id, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[2048];
-        glGetShaderInfoLog(id, sizeof(log), NULL, log);
-        fprintf(stderr, "Shader error: %s\n", log);
-        glDeleteShader(id);
-        return 0;
-    }
-    return id;
-}
 
 // ASCII glyphs in 12 x 20 cells. Cell zero supplies opaque white for geometry.
 static bool font_init(void)
@@ -87,37 +67,20 @@ static bool font_init(void)
 
 bool render_init(bool es)
 {
-    GLuint vs = shader(
-        GL_VERTEX_SHADER, es,
+    static const char *const attributes[] = {"pos", "tint", "uv", NULL};
+    program = gl_program(
+        es,
         "INPUT vec3 pos; INPUT vec4 tint; INPUT vec2 uv; uniform mat4 mvp;\n"
         "OUTPUT vec4 color; OUTPUT vec2 tex;\n"
-        "void main(){ gl_Position=mvp*vec4(pos,1.0); gl_PointSize=3.0; color=tint; tex=uv; }");
-    GLuint fs = shader(
-        GL_FRAGMENT_SHADER, es,
+        "void main(){ gl_Position=mvp*vec4(pos,1.0); gl_PointSize=3.0; color=tint; tex=uv; }",
         "#ifdef GL_ES\nvarying vec4 color; varying vec2 tex;\n"
         "#define result gl_FragColor\n#define sampleTex texture2D\n"
         "#else\nin vec4 color; in vec2 tex; out vec4 result;\n#define sampleTex texture\n#endif\n"
         "uniform sampler2D atlas;\n"
-        "void main(){ result=vec4(color.rgb,color.a*sampleTex(atlas,tex).a); }");
-    if (!vs || !fs)
+        "void main(){ result=vec4(color.rgb,color.a*sampleTex(atlas,tex).a); }",
+        attributes);
+    if (!program)
         return false;
-    program = glCreateProgram();
-    glAttachShader(program, vs);
-    glAttachShader(program, fs);
-    glBindAttribLocation(program, 0, "pos");
-    glBindAttribLocation(program, 1, "tint");
-    glBindAttribLocation(program, 2, "uv");
-    glLinkProgram(program);
-    glDeleteShader(vs);
-    glDeleteShader(fs);
-    GLint ok;
-    glGetProgramiv(program, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[2048];
-        glGetProgramInfoLog(program, sizeof(log), NULL, log);
-        fprintf(stderr, "Link error: %s\n", log);
-        return false;
-    }
     glUseProgram(program);
     transform = glGetUniformLocation(program, "mvp");
     if (!es) {
@@ -363,7 +326,7 @@ static void line(ModelPoint a, ModelPoint b, unsigned rgb)
         batch[used++] = vertex(b, rgb);
 }
 
-static void polygon(ModelPoint *p, int n, const uint8_t *rgb, bool lit)
+static void polygon(const ModelPoint *p, int n, const uint8_t *rgb, bool lit)
 {
     ModelPoint normal = {0};
     for (int i = 0; i < n; ++i) {
@@ -379,35 +342,15 @@ static void polygon(ModelPoint *p, int n, const uint8_t *rgb, bool lit)
     float peak = SDL_max(rgb[0], SDL_max(rgb[1], rgb[2])) / 63.f;
     float gain = (.68f + .32f * luminance) * 2.f / (1 + peak);
     unsigned tint = color(rgb, lit ? gain : 1);
-    // Clip ears in the face plane. Several wing roots are concave.
-    reserve(GL_TRIANGLES, 3 * (n - 2));
-    while (n >= 3) {
-        int ear = 1;
-        for (int i = 0; i < n && n > 3; ++i) {
-            ModelPoint a = p[(i + n - 1) % n], b = p[i], c = p[(i + 1) % n];
-            if (dot(normal, cross(sub(b, a), sub(c, a))) <= 0)
-                continue;
-            bool inside = false;
-            for (int j = 0; j < n; ++j) {
-                if (j == i || j == (i + 1) % n || j == (i + n - 1) % n)
-                    continue;
-                if (dot(normal, cross(sub(b, a), sub(p[j], a))) >= 0 &&
-                    dot(normal, cross(sub(c, b), sub(p[j], b))) >= 0 &&
-                    dot(normal, cross(sub(a, c), sub(p[j], c))) >= 0)
-                    inside = true;
-            }
-            if (!inside) {
-                ear = i;
-                break;
-            }
-        }
-        batch[used++] = vertex(p[(ear + n - 1) % n], tint);
-        batch[used++] = vertex(p[ear], tint);
-        batch[used++] = vertex(p[(ear + 1) % n], tint);
-        for (int j = ear; j + 1 < n; ++j)
-            p[j] = p[j + 1];
-        --n;
-    }
+    // Several wing roots are concave.
+    float corners[SDL_arraysize(((ModelPrimitive *)0)->indices)][3];
+    uint8_t order[3 * SDL_arraysize(corners)];
+    for (int i = 0; i < n; ++i)
+        memcpy(corners[i], &p[i], sizeof corners[i]);
+    unsigned count = triangulate(corners, n, order);
+    reserve(GL_TRIANGLES, count);
+    for (unsigned i = 0; i < count; ++i)
+        batch[used++] = vertex(p[order[i]], tint);
 }
 
 static bool begin_mesh(const View *v, const ModelMesh *mesh, bool pixels)

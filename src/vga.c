@@ -32,8 +32,10 @@ static uint64_t read_vram(uc_engine *cpu, uint64_t offset, unsigned size, void *
             index = pos & 3;
             pos >>= 2;
         }
-        for (int p = 0; p < 4; p++)
+        for (int p = 0; p < 4; p++) {
             v->latch[p] = v->plane[p][pos];
+            v->latch_mark[p] = v->mark[p][pos];
+        }
         result |= (uint64_t)v->latch[index] << (8 * i);
     }
     return result;
@@ -60,6 +62,7 @@ static void write_vram(uc_engine *cpu, uint64_t offset, unsigned size, uint64_t 
             uint8_t data = rotated, old = v->latch[p], mask = v->gc[8];
             if (mode == 1) {
                 v->plane[p][pos] = old;
+                v->mark[p][pos] = v->latch_mark[p];
                 continue;
             }
             if (mode == 2)
@@ -80,6 +83,7 @@ static void write_vram(uc_engine *cpu, uint64_t offset, unsigned size, uint64_t 
                 break;
             }
             v->plane[p][pos] = (data & mask) | (old & ~mask);
+            v->mark[p][pos] = mask ? v->tag : v->latch_mark[p];
         }
     }
 }
@@ -157,6 +161,18 @@ int vga_height(const Vga *v)
     if (v->crtc[9] & 0x80)
         repeat *= 2;
     return last / repeat + 1;
+}
+
+void vga_read(const Vga *v, uint8_t *pixels, uint8_t *marks)
+{
+    uint16_t row = (v->crtc[12] << 8) | v->crtc[13];
+    int height = vga_height(v);
+    for (int y = 0; y < height; y++, row += 2 * v->crtc[0x13])
+        for (int x = 0; x < VGA_WIDTH; x++) {
+            uint16_t pos = row + x / 4;
+            *pixels++ = v->plane[x & 3][pos];
+            *marks++ = v->mark[x & 3][pos];
+        }
 }
 
 void vga_render(const Vga *v, uint32_t *pixels, int stride)

@@ -11,4 +11,6 @@ typedef struct {
     SDL_Event event;
 } Replay;
 
-bool replay_next(Replay *replay, SDL_Renderer *renderer);
+/* The 4:3 picture inside a window. */
+SDL_FRect display_box(int width, int height);
+bool replay_next(Replay *replay, SDL_Window *window);

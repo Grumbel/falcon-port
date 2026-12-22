@@ -106,18 +106,22 @@ bytes and special effects still need investigation.
   mesh pointer at +10 and mesh type at +12. The turret and gun mesh
   descriptors point into zero-filled scratch arrays. Add the origin to
   each original local point to recover the rest position.
-* Types `10`, `18` and `2c` store a mesh pointer and type followed by
-  two more words and a table of source offsets at +8. Copy the selected
-  pose into the decoded points, preserving the shared file bytes.
-* For `10`, +4 is the number of points and +6 is the number of poses.
-  The first source offset is also the destination.
-* For `2c`, +4 is the number of points and +6 is the destination. The
-  eight source blocks can be outside the main vertex array.
-* For `18`, +4 points to the more detailed mesh and +6 gives the number
-  of points. The source table ends at the earlier of the two mesh
-  descriptors. The first source is the destination. The viewer uses
-  the detailed mesh for both gear rows. The next bundle entry exposes
-  the plain aircraft. Pose order and timing during flight are unverified.
+* Types `10`, `18` and `2c` start with a mesh pointer and type. Each
+  handler copies a block of XYZ triples into the mesh. The viewer
+  patches a private copy so poses can be visited in any order.
+* For `10` (`177c:7a7d`), +4 is the number of points, +6 the pose
+  count and +8 the destination. The source table starts at +10. The
+  guest advances the instance counter at +0x2a before fetching a pose.
+* For `2c` (`177c:6e05`), +4 is the number of points and +6 the
+  destination. The eight source offsets start at +8. The blocks can
+  be outside the main vertex array.
+* For `18` (`177c:758a`), pose zero uses the mesh at +0 unchanged.
+  Other poses use the mesh at +4 and the point count at +6. The guest
+  copies from the offset at `+8 + 2 * pose` to the offset at +8. The
+  viewer infers the table length from the earlier mesh descriptor.
+  In Instant Action, pressing G in chase view switched the F-16 from
+  `@0132` (137 points) to `@0128` (177 points). The trace showed
+  positions 1 through 7 in sequence, then held at 7.
 
 ## Coverage and limits
 

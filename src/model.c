@@ -232,16 +232,21 @@ bool model_decode(ModelMesh *mesh, const Model *m, unsigned level, unsigned pose
                 return false;
         }
     } else if (type == 0x10 || type == 0x18 || type == 0x2c) {
-        const uint8_t *p = span(m, addr, 8 + 2 * lod->poses);
+        // Rotor tables have a separate destination before source zero.
+        unsigned table = type == 0x10 ? 10 : 8;
+        const uint8_t *p = span(m, addr, table + 2 * lod->poses);
         if (!p)
             return false;
+        // Gear position zero dispatches the clean airframe without a patch.
+        if (type == 0x18 && pose == 0)
+            return part(mesh, m, word(p), word(p + 2), octant, NULL);
         unsigned desc = word(p + (type == 0x18 ? 4 : 0));
         if (!part(mesh, m, desc, word(p + 2), octant, NULL))
             return false;
         // Apply the vertex patch locally. Several LODs can share this array.
         unsigned n = word(p + (type == 0x18 ? 6 : 4));
         unsigned dst = word(p + (type == 0x2c ? 6 : 8));
-        unsigned src = word(p + 8 + pose * 2);
+        unsigned src = word(p + table + pose * 2);
         unsigned vertices = word(m->data + desc + 2);
         const uint8_t *v = span(m, src, n * 6);
         if (!v || dst < vertices || (dst - vertices) % 6 ||

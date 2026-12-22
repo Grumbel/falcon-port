@@ -24,14 +24,15 @@ int main(void)
     // The last octant selects only the line.
     enum {
         anim = 9,
-        desc = 21,
-        vertices = 31,
-        alternate = 49,
-        views = 55,
-        list = 71,
-        face = 77,
-        line = 93,
-        length = 105
+        desc = 23,
+        vertices = 33,
+        alternate = 51,
+        views = 57,
+        list = 73,
+        face = 79,
+        line = 95,
+        clean = 107,
+        length = 117
     };
     uint8_t bytes[6 + length] = {4, 0, 0, 0, length, 0, 1};
     uint8_t *d = bytes + 6;
@@ -43,6 +44,7 @@ int main(void)
     put(d + anim + 6, 2);
     put(d + anim + 8, vertices);
     put(d + anim + 10, alternate);
+    put(d + anim + 12, vertices);
     put(d + desc, 3);
     put(d + desc + 2, vertices);
     put(d + desc + 4, views);
@@ -77,8 +79,8 @@ int main(void)
     assert(model_archive(&a, bytes, sizeof(bytes), false) && a.count == 1);
     assert(!model_open(&m, &a, 1));
     assert(model_open(&m, &a, 0) && m.count == 1 && m.levels[0].poses == 2);
-    assert(model_decode(&mesh, &m, 0, 1, 0) && mesh.points[0].x == -50);
-    assert(model_decode(&mesh, &m, 0, 0, 0) && mesh.points[0].x == -100);
+    assert(model_decode(&mesh, &m, 0, 1, 0) && mesh.points[0].x == -100);
+    assert(model_decode(&mesh, &m, 0, 0, 0) && mesh.points[0].x == -50);
     assert(mesh.point_count == 3 && mesh.primitive_count == 2);
     assert(mesh.primitives[0].count == 3 && mesh.primitives[0].color == 19);
     assert(mesh.primitives[1].count == 3 && mesh.primitives[1].indices[2] == 2);
@@ -100,9 +102,17 @@ int main(void)
     // A landing gear wrapper has the detailed descriptor at +4 and the
     // vertex patch count at +6. The pointer table ends at the descriptor.
     put(d + 7, 0x18);
+    put(d + clean, 3);
+    put(d + clean + 2, vertices);
+    put(d + clean + 4, views);
+    put(d + anim, clean);
     put(d + anim + 4, desc);
     put(d + anim + 6, 1);
-    assert(model_open(&m, &a, 0) && m.levels[0].poses == 2);
+    assert(model_open(&m, &a, 0) && m.levels[0].poses == 3);
+    put(d + desc, 0); // Retracted gear never reads the extended mesh.
+    assert(model_decode(&mesh, &m, 0, 0, 0) && mesh.points[0].x == -100);
+    assert(!model_decode(&mesh, &m, 0, 1, 0));
+    put(d + desc, 3);
     assert(model_decode(&mesh, &m, 0, 1, 0) && mesh.points[0].x == -50);
 
     // Check an articulated vehicle using the same triangle for all parts.

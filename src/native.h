@@ -12,6 +12,8 @@ typedef struct {
 /* Requires a current OpenGL 3.3 core context. */
 bool native_init(void);
 void native_quit(void);
+/* Marks on the ground near the viewer, on by default */
+void native_speckle(bool on);
 /* Uploads a page for the functions below. */
 void native_upload(const VgaPage *page);
 /* The mark of the 3D scene on a page, or zero. */

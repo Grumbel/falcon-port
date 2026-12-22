@@ -74,6 +74,22 @@ The original fills at least one pixel per row. Polygons thinner than a
 VGA pixel get an outline, so distant aircraft don't disappear. The
 canopy's checkerboard mask turns into transparency.
 
+## Ground speckle
+
+Flat ground of one color gives no sense of motion, so the renderer adds
+marks that the original does not have. The capture reads the camera's
+position (north, east, up) through the far pointer at CS:5c. A hash of
+each cell of the world grid places one mark, which therefore stays where
+it is. Cells of 120, 40 and 13 m reach 1500, 600 and 200 m from the
+camera, and marks fade out over the outer half.
+
+The plane at sea level, terrain tiles in palette color 199 (water) or
+204 (land) and the height field each draw their own marks directly after
+their surface. Whatever the guest draws later covers them, such as
+roads, hills and objects. Dots on land are lighter or darker than the
+ground. On water the marks are short white lines, parallel to the
+surface. White follows the brightness of the ground color at night.
+
 ## Panorama
 
 The guest skips everything outside its field of view of 53 degrees and
@@ -158,7 +174,7 @@ matching color among the neighbors in the original page.
 
 ```sh
 SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy nix run . -- \
-  --virtual-clock --saves "$(mktemp -d)" --replay tests/player.txt \
+  --virtual-clock --no-speckle --saves "$(mktemp -d)" --replay tests/player.txt \
   --snapshot 30000 local/vga.png --screenshot 30000 local/window.png
 tools/compare.py local/vga.png local/window.png
 ```

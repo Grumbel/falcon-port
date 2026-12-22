@@ -1122,9 +1122,10 @@ int main(int argc, char **argv)
         "Usage: falcon-sdl3 [--replay FILE] [--snapshot MS PNG] [--screenshot MS PNG] "
         "[--size WxH]\n                   [--vr] [--classic] [--saves DIR] [--trace-player FILE] "
         "[--virtual-clock]\n                   "
-        "[GAME_DIRECTORY]\n"
+        "[--no-speckle] [GAME_DIRECTORY]\n"
         "Run Falcon 3.0 Gold from a GOG installation (default: local/Falcon Gold).\n"
         "Use --classic to start with the original 3D graphics. Scroll Lock switches.\n"
+        "Use --no-speckle to leave out the marks on the ground at low altitude.\n"
         "Use --vr for an OpenXR headset. Pause recenters the view.\n"
         "Use --look YAW,PITCH to turn the camera in degrees, for testing.\n"
         "Use --saves to keep changes in another directory than falcon-saves in the game.\n"
@@ -1158,6 +1159,8 @@ int main(int argc, char **argv)
             clock_virtual = true;
         else if (!strcmp(arg, "--classic"))
             h.classic = true;
+        else if (!strcmp(arg, "--no-speckle"))
+            native_speckle(false);
         else if (!strcmp(arg, "--vr"))
             h.in_vr = h.wide = true;
         else if (!strcmp(arg, "--look") && i < argc) {

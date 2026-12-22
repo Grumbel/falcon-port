@@ -78,6 +78,7 @@ static void ground(void)
     const SceneCommand *c = scene->commands;
     assert(c->kind == SCENE_POLYGON && c->shaded && c->count == 3 && c->shades[2] == 210);
     const ScenePoint *p = scene->points;
+    assert(c->ground);
     assert(p[0].x == 4 * (-5 * 0xccd - 100) && p[0].y == 1744 && p[0].z == 4 * (6 * 0xccd - 50));
     assert(p[1].x == p[0].x + 4 * 0xccd && p[2].z == p[0].z - 4 * 0xccd);
     scene_block(&s, cpu, mem, 0x9ca0 + 0x2506);
@@ -88,6 +89,103 @@ static void ground(void)
     scene_block(&s, cpu, mem, CODE + 0x8826);
     assert(scene->command_count == 2 && fabsf(p[3].y - 12000) < 2);
     uc_close(cpu);
+}
+
+/* Pixels below the horizon that differ from the color of the ground */
+static unsigned marked(const Scene *scene, const Panorama *panorama, unsigned color,
+                       unsigned *light)
+{
+    static uint8_t p[1280 * 390 * 4];
+    unsigned count = 0;
+    *light = 0;
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (panorama) {
+        float camera[16];
+        native_camera(&scene->views[0], camera);
+        native_panorama(panorama, camera);
+    } else
+        native_scene(scene, (NativeArea){0, 0, 1280, 800});
+    glReadPixels(0, 0, 1280, 390, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    for (int i = 0; i < 1280 * 390; ++i) {
+        count += (unsigned)(p[4 * i] << 16 | p[4 * i + 1] << 8 | p[4 * i + 2]) != color;
+        *light += p[4 * i] > 100 && p[4 * i + 1] > 100 && p[4 * i + 2] > 100;
+    }
+    return count;
+}
+
+/* Marks on water and land appear at low altitude and stay in the world. */
+static void speckles(void)
+{
+    static Scene scene;
+    static uint8_t before[1280 * 800 * 4], after[1280 * 800 * 4];
+    scene.view_count = scene.command_count = 1;
+    scene.views[0] = (SceneView){.right = 319,
+                                 .bottom = 199,
+                                 .cx = 160,
+                                 .cy = 100,
+                                 .focal = 318,
+                                 .camera = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+                                 .north = -609526,
+                                 .east = 1371607,
+                                 .up = 300};
+    scene.commands[0] = (SceneCommand){.kind = SCENE_HORIZON};
+    page = (VgaPage){.height = 200};
+    page.dac[3 * SCENE_WATER + 2] = 63;
+    page.dac[3 * SCENE_LAND + 1] = 63;
+    native_upload(&page);
+    glViewport(0, 0, 1280, 800);
+    Panorama panorama = {.camera = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+    static Scene empty;
+    for (int i = 0; i < PANORAMA_FACES; ++i)
+        panorama.scene[i] = i ? &empty : &scene;
+    unsigned light;
+    for (int i = 0; i < 2; ++i) {
+        const Panorama *wide = i ? &panorama : NULL;
+        scene.horizon[0] = (SceneHorizon){1, SCENE_WATER, false};
+        assert(marked(&scene, wide, 0x0000ff, &light) > 500 && light > 300);
+        scene.horizon[0].ground = SCENE_LAND;
+        assert(marked(&scene, wide, 0x00ff00, &light) > 500 && light > 100);
+        scene.views[0].up = 10000;
+        assert(!marked(&scene, wide, 0x00ff00, &light));
+        scene.views[0].up = 300;
+        native_speckle(false);
+        assert(!marked(&scene, wide, 0x00ff00, &light));
+        native_speckle(true);
+    }
+
+    // Moving the camera and a triangle the other way changes nothing on it.
+    scene.horizon[0].ground = 0;
+    scene.command_count = 1;
+    scene.commands[0] = (SceneCommand){
+        .kind = SCENE_POLYGON, .color = SCENE_WATER, .coverage = 64, .ground = true, .count = 3};
+    const ScenePoint triangle[] = {{-400, 300, 500}, {400, 300, 500}, {0, 300, 1500}};
+    memcpy(scene.points, triangle, sizeof triangle);
+    marked(&scene, NULL, 0x0000ff, &light);
+    assert(light > 50);
+    glReadPixels(0, 0, 1280, 800, GL_RGBA, GL_UNSIGNED_BYTE, before);
+    // The same place in the world as seen 100 units to the west
+    scene.views[0].east -= 100;
+    for (int i = 0; i < 3; ++i)
+        scene.points[i].x += 100;
+    // A projection that shifts everything back
+    float camera[16], moved[16];
+    const float shift[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -100, 0, 0, 1};
+    native_camera(&scene.views[0], camera);
+    matrix_multiply(camera, shift, moved);
+    glClear(GL_COLOR_BUFFER_BIT);
+    scene.horizon[0].sky = 0;
+    panorama.scene[0] = &scene;
+    native_speckle(true);
+    native_panorama(&panorama, moved);
+    glReadPixels(0, 0, 1280, 800, GL_RGBA, GL_UNSIGNED_BYTE, after);
+    unsigned different = 0, bright = 0;
+    for (int i = 0; i < 1280 * 800; ++i)
+        // Only inside the triangle, around its center
+        if (before[4 * i + 2] > 200 && after[4 * i + 2] > 200) {
+            bright += before[4 * i] > 100;
+            different += abs(before[4 * i] - after[4 * i]) > 100;
+        }
+    assert(bright > 50 && different < bright / 4);
 }
 
 int main(void)
@@ -109,7 +207,8 @@ int main(void)
     Scene *scene = &capture.history[1];
     scene->id = 7;
     scene->view_count = 1;
-    scene->views[0] = (SceneView){0, 0, 319, 149, 160, 100, 318, {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+    scene->views[0] =
+        (SceneView){0, 0, 319, 149, 160, 100, 318, {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, 0, 0, 0};
     scene->horizon[0] = (SceneHorizon){1, 2, false};
     const ScenePoint square[] = {{-10, -10, 100}, {10, -10, 100}, {10, 10, 100}, {-10, 10, 100}};
     for (int i = 0; i < 4; ++i) {
@@ -245,6 +344,7 @@ int main(void)
         assert(pixel(148, 98) == 0x0000ff && pixel(167, 98) == 0x0000ff);
         assert(pixel(153, 93) == 0x0000ff && pixel(153, 108) == 0x00ff00);
     }
+    speckles();
     assert(glGetError() == GL_NO_ERROR);
     native_quit();
     SDL_GL_DestroyContext(gl);

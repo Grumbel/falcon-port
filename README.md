@@ -36,6 +36,9 @@ nix run . -- "/path/to/Falcon Gold"
 - Press Scroll Lock to switch between the native and the original 3D
   graphics. `--classic` starts with the original. Without OpenGL 3.3
   the game falls back to it.
+- At low altitude, dots on land and white crests on water show how fast
+  you move. They are an addition to the original. `--no-speckle` leaves
+  them out.
 - `--vr` uses an OpenXR headset, see [below](#virtual-reality).
 - The original settings can leave the game silent. In **System Setup**,
   select **SNDBLASTER** under **Sound and Music**, turn **Music** on

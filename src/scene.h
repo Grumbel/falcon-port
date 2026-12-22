@@ -18,12 +18,16 @@ typedef struct {
 typedef struct {
     int left, top, right, bottom; // Inclusive
     float cx, cy, focal;
-    float camera[3][3]; // World axis to camera axis
+    float camera[3][3];      // World axis to camera axis
+    int32_t north, east, up; // Position of the camera in the world
 } SceneView;
 
 /* Pixel mark for the head-up display, and the number of driver routines
    that draw it */
 enum { SCENE_HUD = 255, SCENE_SYMBOLS = 7 };
+
+/* Colors of flat ground in every theater */
+enum { SCENE_WATER = 199, SCENE_LAND = 204 };
 
 enum { SCENE_HORIZON, SCENE_POLYGON, SCENE_LINE, SCENE_SPRITE };
 
@@ -31,6 +35,7 @@ typedef struct {
     uint8_t kind, view, color;
     uint8_t coverage; // Set pixels in the 8x8 fill mask, 64 when solid
     bool cull;
+    bool ground; // Water, open land or part of the height field
     uint16_t first, count; // Points, or the index of a sprite
     bool shaded;           // Between the colors of up to four corners
     uint8_t shades[4];

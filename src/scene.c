@@ -91,6 +91,11 @@ static Scene *next_scene(SceneCapture *s)
     return scene;
 }
 
+static int32_t dword(const uint8_t *p)
+{
+    return (int32_t)(word(p) | (uint32_t)word(p + 2) << 16);
+}
+
 static SceneView read_view(const SceneCapture *s, const uint8_t *m)
 {
     const uint8_t *code = m + CODE, *matrix = m + WORK + WORLD;
@@ -104,6 +109,12 @@ static SceneView read_view(const SceneCapture *s, const uint8_t *m)
     const float widen[3] = {s->widen_x, s->widen_y, 1};
     for (int i = 0; i < 9; ++i)
         v.camera[i / 3][i % 3] = sword(matrix + 2 * i) / 32767.f * widen[i % 3];
+    unsigned position = addr(word(code + 0x5c), word(code + 0x5e));
+    if (position <= RAM - 12) {
+        v.north = dword(m + position);
+        v.east = dword(m + position + 4);
+        v.up = dword(m + position + 8);
+    }
     return v;
 }
 
@@ -145,8 +156,7 @@ static void place(SceneCapture *s, uc_engine *cpu, const uint8_t *m, bool terrai
     int32_t delta[3];
     for (int i = 0; i < 3; ++i) {
         const uint8_t *a = m + instance + 4 * i, *b = m + camera + 4 * i;
-        delta[i] = (int32_t)((word(a) | (uint32_t)word(a + 2) << 16) -
-                             (word(b) | (uint32_t)word(b + 2) << 16));
+        delta[i] = (int32_t)((uint32_t)dword(a) - (uint32_t)dword(b));
     }
     s->object = (SceneObject){
         true, terrain, reg(cpu, UC_X86_REG_DS), instance, {delta[1], -(float)delta[2], delta[0]}};
@@ -406,6 +416,7 @@ static void ground(SceneCapture *s, uc_engine *cpu, const uint8_t *m)
     if (!c)
         return;
     c->color = reg(cpu, UC_X86_REG_AX);
+    c->ground = true;
     c->shaded = m[CODE + 0x82cb];
     if (c->shaded)
         memcpy(c->shades, shades, count);
@@ -436,8 +447,12 @@ static void begin(SceneCapture *s, uc_engine *cpu, const uint8_t *m, unsigned ki
     if (!c)
         return;
     c->cull = kind == SCENE_POLYGON && code[0x7a];
-    if (kind == SCENE_POLYGON)
+    if (kind == SCENE_POLYGON) {
         coverage(c, m);
+        // Leaves out roads and runways
+        c->ground = s->object.valid && s->object.terrain &&
+                    (c->color == SCENE_WATER || c->color == SCENE_LAND);
+    }
     for (unsigned i = 0; i < count; ++i)
         scene->points[c->first + i] =
             point(s, &scene->views[c->view], m, word(m + addr(ds, (uint16_t)(si + 2 + 2 * i))));

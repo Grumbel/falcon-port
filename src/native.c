@@ -11,6 +11,7 @@ typedef struct {
     ScenePoint a, b;    // b is the far end of a line
     float side, extent; // Corner of a line in half widths, zero for polygons
     float color, alpha;
+    float tone; // Darker below zero, towards white above
 } Vertex;
 
 enum { VERTICES = 65536, ROWS = VGA_ROWS };
@@ -22,14 +23,15 @@ static Vertex vertices[VERTICES];
 static unsigned vertex_count;
 static int page_height;
 static uint8_t page_marks[VGA_ROWS * VGA_WIDTH];
+static bool speckled = true;
 static ScenePoint eye; // World position of the viewer, near the origin
 
 /* World axes to clip space. No depth buffer: the guest sorts its objects. */
 static const char flat_vertex[] =
-    "INPUT vec3 a; INPUT vec3 b; INPUT vec2 corner; INPUT vec2 paint;\n"
+    "INPUT vec3 a; INPUT vec3 b; INPUT vec2 corner; INPUT vec3 paint;\n"
     "uniform mat4 projection; uniform vec2 pixel; uniform vec2 heading; out float "
     "gl_ClipDistance[2];\n"
-    "OUTPUT float color; flat OUTPUT float alpha;\n"
+    "OUTPUT float color; flat OUTPUT float alpha; flat OUTPUT float tone;\n"
     "void main(){\n"
     " vec4 p=projection*vec4(a,1.0); vec3 at=a;\n"
     " if(corner.x!=0.0){\n"
@@ -45,15 +47,19 @@ static const char flat_vertex[] =
     // Limits a panorama face to a quarter turn, with some overlap
     " float ahead=1.002*dot(at.xz,heading), right=dot(at.xz,vec2(heading.y,-heading.x));\n"
     " gl_ClipDistance[0]=ahead-right; gl_ClipDistance[1]=ahead+right;\n"
-    " gl_Position=p; color=paint.x; alpha=paint.y;\n"
+    " gl_Position=p; color=paint.x; alpha=paint.y; tone=paint.z;\n"
     "}\n";
 static const char flat_fragment[] =
-    "in float color; flat in float alpha; out vec4 result; uniform sampler2D palette;\n"
+    "in float color; flat in float alpha; flat in float tone;\n"
+    "out vec4 result; uniform sampler2D palette;\n"
     "void main(){\n"
     // Whole colors may be slightly off after the interpolation.
     " float c=clamp(color,0.0,255.0), n=floor(c+0.002), part=max(c-n-0.002,0.0);\n"
     " vec4 a=texelFetch(palette,ivec2(n,0),0), b=texelFetch(palette,ivec2(min(n+1.0,255.0),0),0);\n"
-    " result=vec4(mix(a,b,part).rgb,alpha);\n"
+    " vec3 c3=mix(a,b,part).rgb; float light=1.2*max(c3.r,max(c3.g,c3.b));\n"
+    // White follows the brightness of the ground, so it stays dim at night.
+    " c3=tone>0.0?mix(c3,vec3(light),tone):c3*(1.0+tone);\n"
+    " result=vec4(c3,alpha);\n"
     "}\n";
 
 static const char quad_vertex[] = "OUTPUT vec2 pos;\n"
@@ -186,7 +192,7 @@ bool native_init(void)
     } layout[] = {{3, offsetof(Vertex, a)},
                   {3, offsetof(Vertex, b)},
                   {2, offsetof(Vertex, side)},
-                  {2, offsetof(Vertex, color)}};
+                  {3, offsetof(Vertex, color)}};
     for (int i = 0; i < 4; ++i) {
         glVertexAttribPointer(i, layout[i].size, GL_FLOAT, GL_FALSE, sizeof(Vertex),
                               (void *)layout[i].offset);
@@ -215,6 +221,11 @@ static void upload(GLenum unit, GLuint id, int width, int height, const uint8_t 
     glActiveTexture(unit);
     glBindTexture(GL_TEXTURE_2D, id);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED_INTEGER, GL_UNSIGNED_BYTE, data);
+}
+
+void native_speckle(bool on)
+{
+    speckled = on;
 }
 
 void native_upload(const VgaPage *page)
@@ -270,8 +281,12 @@ static void line(const ScenePoint *p, unsigned count, const SceneCommand *c)
         for (unsigned j = 0; v && j < 6; ++j) {
             int end = corners[j][0], side = corners[j][1];
             // Seen from the far end the sides swap.
-            v[j] = (Vertex){p[i + end], p[i + 1 - end], end ? -side : side,
-                            1,          c->color,       c->coverage / 64.f};
+            v[j] = (Vertex){.a = p[i + end],
+                            .b = p[i + 1 - end],
+                            .side = end ? -side : side,
+                            .extent = 1,
+                            .color = c->color,
+                            .alpha = c->coverage / 64.f};
         }
     }
 }
@@ -300,7 +315,118 @@ static bool thin(const ScenePoint *p, unsigned n, float focal)
     return facing * focal < longest * distance || longest * focal < distance;
 }
 
-static void polygon(const ScenePoint *p, const SceneCommand *c, float focal)
+static void flush(void);
+
+/* Well mixed bits for a cell of the world */
+static uint32_t cell_hash(int32_t x, int32_t z, uint32_t seed)
+{
+    uint32_t h = (uint32_t)x * 0x9e3779b1u ^ (uint32_t)z * 0x85ebca77u ^ seed;
+    h = (h ^ h >> 15) * 0x2c1b3c6du;
+    h = (h ^ h >> 12) * 0x297a2d39u;
+    return h ^ h >> 15;
+}
+
+/* One mark on the ground: a dot on land, the crest of a wave on water */
+static void mark(ScenePoint at, uint32_t hash, float color, float alpha, float focal)
+{
+    static const int8_t corners[6][2] = {{0, -1}, {0, 1}, {1, -1}, {1, -1}, {0, 1}, {1, 1}};
+    if (vertex_count > VERTICES - 6)
+        flush();
+    Vertex *v = append(6);
+    if (color == SCENE_WATER) {
+        // Crests are roughly parallel, 3 to 7 m long.
+        float angle = (hash >> 24) / 255.f - .5f, half = 10 + (hash >> 16 & 15) * .85f;
+        float x = half * cosf(angle), z = half * sinf(angle);
+        const ScenePoint ends[2] = {{at.x - x, at.y, at.z - z}, {at.x + x, at.y, at.z + z}};
+        for (int i = 0; i < 6; ++i) {
+            int end = corners[i][0], side = corners[i][1];
+            v[i] = (Vertex){ends[end], ends[!end], end ? -side : side, 1, color, alpha, .9f};
+        }
+        return;
+    }
+    // 30 to 60 cm wide, but at least 1.4 and at most 3 times a line
+    float distance = sqrtf(at.x * at.x + at.y * at.y + at.z * at.z);
+    float size = 1 + (hash >> 16 & 15) / 15.f;
+    float grow = fminf(fmaxf(size * focal / (.4f * fmaxf(distance, 1)), 1.4f), 3);
+    float tone = hash >> 24 & 1 ? .8f : -.5f;
+    for (int i = 0; i < 6; ++i)
+        // Both ends are the same, so the shader takes the corner as a square.
+        v[i] = (Vertex){at,    at,    corners[i][1] * grow, (corners[i][0] * 2 - 1) * grow,
+                        color, alpha, tone};
+}
+
+/* Without texture, flat ground gives no sense of motion. Put marks at
+   fixed places in the world on a triangle seen from above. */
+static void speckle(const ScenePoint *a, const ScenePoint *b, const ScenePoint *c,
+                    const float colors[3], const SceneView *view)
+{
+    // World units: 120 m apart up to 1500 m away, 40 m up to 600 m and 13 m up to 200 m
+    static const struct {
+        int cell;
+        float range;
+    } layers[] = {{787, 9840}, {262, 3940}, {87, 1312}};
+    float area = (b->x - a->x) * (c->z - a->z) - (b->z - a->z) * (c->x - a->x);
+    if (!speckled || fabsf(area) < 1)
+        return;
+    const ScenePoint *p[3] = {a, b, c};
+    for (int l = 0; l < 3; ++l) {
+        int cell = layers[l].cell;
+        float range = layers[l].range;
+        float left = fmaxf(fminf(fminf(a->x, b->x), c->x), -range);
+        float right = fminf(fmaxf(fmaxf(a->x, b->x), c->x), range);
+        float near = fmaxf(fminf(fminf(a->z, b->z), c->z), -range);
+        float far = fminf(fmaxf(fmaxf(a->z, b->z), c->z), range);
+        if (left > right || near > far)
+            continue;
+        int x0 = floor((view->east + (double)left) / cell);
+        int x1 = floor((view->east + (double)right) / cell);
+        int z0 = floor((view->north + (double)near) / cell);
+        int z1 = floor((view->north + (double)far) / cell);
+        for (int z = z0; z <= z1; ++z)
+            for (int x = x0; x <= x1; ++x) {
+                uint32_t place = cell_hash(x, z, l);
+                float px = (int64_t)x * cell + (place & 0xffff) % cell - view->east;
+                float pz = (int64_t)z * cell + (place >> 16) % cell - view->north;
+                // Neighbors that share an edge never both contain a point.
+                bool inside = false;
+                for (int i = 0; i < 3; ++i) {
+                    const ScenePoint *u = p[i], *v = p[(i + 1) % 3];
+                    if (u->z > v->z) {
+                        const ScenePoint *swap = u;
+                        u = v;
+                        v = swap;
+                    }
+                    if (u->z <= pz && pz < v->z)
+                        inside ^= px < u->x + (pz - u->z) / (v->z - u->z) * (v->x - u->x);
+                }
+                if (!inside)
+                    continue;
+                float s = ((px - a->x) * (c->z - a->z) - (pz - a->z) * (c->x - a->x)) / area;
+                float t = ((b->x - a->x) * (pz - a->z) - (b->z - a->z) * (px - a->x)) / area;
+                float py = a->y + s * (b->y - a->y) + t * (c->y - a->y);
+                float fade = 2 * (1 - sqrtf(px * px + py * py + pz * pz) / range);
+                if (fade <= 0)
+                    continue;
+                float color = colors[0] + s * (colors[1] - colors[0]) + t * (colors[2] - colors[0]);
+                mark((ScenePoint){px, py, pz}, cell_hash(x, z, l + 3), color,
+                     .9f * fminf(fade, 1), view->focal);
+            }
+    }
+}
+
+/* The endless plane at sea level */
+static void speckle_plane(const SceneHorizon *h, const SceneView *view)
+{
+    const float far = 10000, y = view->up;
+    const ScenePoint p[] = {{-far, y, -far}, {far, y, -far}, {far, y, far}, {-far, y, far}};
+    const float colors[] = {h->ground, h->ground, h->ground};
+    if (y <= 0)
+        return;
+    speckle(&p[0], &p[1], &p[2], colors, view);
+    speckle(&p[0], &p[2], &p[3], colors, view);
+}
+
+static void polygon(const ScenePoint *p, const SceneCommand *c, const SceneView *view)
 {
     uint8_t order[192];
     ScenePoint seen[64]; // Relative to the viewer
@@ -314,10 +440,16 @@ static void polygon(const ScenePoint *p, const SceneCommand *c, float focal)
         v[i] = (Vertex){.a = p[order[i]],
                         .color = c->shaded ? c->shades[order[i]] : c->color,
                         .alpha = c->coverage / 64.f};
-    if (thin(seen, c->count, focal)) {
+    if (thin(seen, c->count, view->focal)) {
         ScenePoint ends[2] = {p[c->count - 1], p[0]};
         line(p, c->count, c);
         line(ends, 2, c);
+    }
+    for (unsigned i = 0; c->ground && i < count; i += 3) {
+        float colors[3];
+        for (int j = 0; j < 3; ++j)
+            colors[j] = c->shaded ? c->shades[order[i + j]] : c->color;
+        speckle(&p[order[i]], &p[order[i + 1]], &p[order[i + 2]], colors, view);
     }
 }
 
@@ -496,7 +628,7 @@ static void append_command(const Scene *scene, const SceneCommand *c)
     if (vertex_count > VERTICES - 1024)
         flush();
     if (c->kind == SCENE_POLYGON)
-        polygon(scene->points + c->first, c, scene->views[c->view].focal);
+        polygon(scene->points + c->first, c, &scene->views[c->view]);
     else if (c->kind == SCENE_LINE)
         line(scene->points + c->first, c->count, c);
 }
@@ -530,6 +662,7 @@ void native_scene(const Scene *scene, NativeArea area)
         if (c->kind == SCENE_HORIZON) {
             flush();
             draw_horizon(&scene->horizon[current], clip);
+            speckle_plane(&scene->horizon[current], &scene->views[current]);
         } else if (c->kind == SCENE_SPRITE) {
             flush();
             draw_sprite(&scene->sprites[c->first], &scene->views[current], clip, true,
@@ -552,6 +685,9 @@ void native_panorama(const Panorama *p, const float clip[16])
     eye = center(all);
     draw_horizon(&front->horizon[0], all);
     glEnable(GL_BLEND);
+    set_projection(all, front->views[0].focal);
+    speckle_plane(&front->horizon[0], &front->views[0]);
+    flush();
     glEnable(GL_CLIP_DISTANCE0);
     glEnable(GL_CLIP_DISTANCE1);
     for (int i = 0; i < PANORAMA_FACES; ++i) {

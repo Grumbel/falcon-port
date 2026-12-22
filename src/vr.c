@@ -207,8 +207,7 @@ Vr *vr_create(SDL_Window *window)
     vr->context = SDL_GL_GetCurrentContext();
     vr->egl = SDL_EGL_GetCurrentDisplay() != NULL;
     vr->native = native_context(vr);
-    vr->seat.orientation.w = 1;
-    vr->recenter = true;
+    vr->seat.orientation.w = 1; // The runtime's own origin and heading
     bool egl = vr->egl;
     load_runtime_libraries();
     if (!has_extension(XR_KHR_OPENGL_ENABLE_EXTENSION_NAME)) {
@@ -273,7 +272,7 @@ static void handle_events(Vr *vr)
         if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
             vr->lost = true;
         else if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING)
-            vr->recenter = true;
+            vr->seat = (XrPosef){.orientation = {0, 0, 0, 1}}; // Recentered by the runtime
         else if (event.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
             const XrEventDataSessionStateChanged *change = (const void *)&event;
             switch (change->state) {

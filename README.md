@@ -53,7 +53,8 @@ Start the OpenXR runtime, such as SteamVR or Monado, then run
 nix run . -- --vr
 ```
 
-Look straight ahead and press Pause to recenter the view. The world
+The view faces the direction set in the runtime, so recenter it there.
+Pause overrides this with your current head position and heading. The world
 surrounds you at its real scale, with the cockpit in front and the HUD
 focused in the distance. Menus appear on a flat screen, and so does the
 flight while Scroll Lock selects the original graphics. Keyboard and

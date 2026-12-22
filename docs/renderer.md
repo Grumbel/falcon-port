@@ -83,7 +83,8 @@ pairs them with the panorama of the same scene, handles SDL and draws
 both eyes in [vr.c](../src/vr.c). Without a panorama it shows the page
 on a screen two meters away.
 
-The recentered head sits at the guest's camera. Lines and text that the
+The origin and heading of OpenXR's local space match the guest's camera.
+Pause moves them to the current head until the runtime recenters. Lines and text that the
 guest draws over the world through the VGA driver get mark 255. These
 HUD symbols are drawn 500 m away and stay on their targets when the head
 moves. The remaining pixels form the cockpit at 0.8 m. Both follow the

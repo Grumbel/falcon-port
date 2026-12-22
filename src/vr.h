@@ -7,8 +7,8 @@
 typedef struct Vr Vr;
 
 /* Draws one eye into the bound framebuffer and viewport. The matrix
-   takes the seat's space to clip space. Its origin is the recentered
-   head, X points right, Y down, Z ahead, in meters. */
+   takes the seat's space to clip space. Its origin is the one of
+   the runtime until vr_recenter, X points right, Y down, Z ahead, in meters. */
 typedef void (*VrDraw)(void *user, const float clip_from_seat[16]);
 
 typedef enum { VR_LOST, VR_IDLE, VR_HIDDEN, VR_FRAME } VrResult;

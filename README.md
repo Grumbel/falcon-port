@@ -2,9 +2,13 @@
 
 The Linux host runs the original 16-bit `FALCONCD.EXE` in Unicorn.
 C code handles DOS and BIOS calls, timers, expanded memory, VGA and
-sound hardware. SDL3 presents the 320×200 image at a 4:3 aspect ratio,
-plays audio and handles the keyboard and mouse. The flight model, game
-logic and 3D rendering still run in the original executable.
+sound hardware. SDL3 presents the game at a 4:3 aspect ratio, plays
+audio and handles the keyboard and mouse. The flight model, game logic
+and 3D rendering still run in the original executable.
+
+The opening Spectrum HoloByte logo uses 320×400 pixels. Falcon changes
+the VGA scanline repetition within mode 13h to switch between that
+resolution and the usual 320×200. Both fill the same 4:3 display.
 
 ## Play
 
@@ -47,11 +51,11 @@ The reference launcher also accepts a game directory. It starts
 
 ## Test the host
 
-`nix flake check` assembles a small DOS program and builds a test CD.
+`nix flake check` assembles small DOS programs and builds a test CD.
 It exercises MZ relocation, repeated divide exceptions, EMS banking,
-planar VGA, mouse callbacks, CD reads and save isolation without game
-data. The Unicorn patch allows Falcon's divide handler to handle
-successive overflows in its projection calculations.
+planar VGA, resolution changes, mouse callbacks, CD reads and save
+isolation without game data. The Unicorn patch lets Falcon handle
+successive divide overflows in its projection calculations.
 
 With the game installed, capture an Instant Action frame headlessly.
 
@@ -62,7 +66,9 @@ SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy nix run . -- \
 
 The replay uses milliseconds from startup and mouse positions in
 320×200 game pixels. Loading time can affect the timing. The snapshot
-saves the original pixels and exits. Set `FALCON_TRACE=1` to log
+saves the active VGA resolution before aspect correction and exits.
+Use `--snapshot 9000 local/logo.png` without a replay to capture the
+320×400 logo. Set `FALCON_TRACE=1` to log resolution changes,
 interrupts, file access and input events.
 
 ## Scope

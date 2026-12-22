@@ -10,7 +10,9 @@ void vga_reset(Vga *v)
     v->gc[5] = 0x40;
     v->gc[6] = 5;
     v->gc[8] = 255;
+    v->crtc[7] = 0x1f;
     v->crtc[9] = 0x41;
+    v->crtc[0x12] = 0x8f;
     v->crtc[0x13] = 40;
     v->crtc[0x14] = 0x40;
     v->crtc[0x17] = 0xa3;
@@ -145,7 +147,19 @@ void vga_out(Vga *v, unsigned port, uint8_t value)
     }
 }
 
-void vga_render(const Vga *v, uint32_t *pixels)
+int vga_height(const Vga *v)
+{
+    /* Vertical Display End is inclusive. Bits 8 and 9 live in Overflow.
+       Mode 13h repeats each row twice across 400 visible scanlines.
+       Falcon clears Maximum Scan Line's low bits for the opening logo. */
+    int last = v->crtc[0x12] | ((v->crtc[7] & 0x02) << 7) | ((v->crtc[7] & 0x40) << 3);
+    int repeat = 1 + (v->crtc[9] & 0x1f);
+    if (v->crtc[9] & 0x80)
+        repeat *= 2;
+    return last / repeat + 1;
+}
+
+void vga_render(const Vga *v, uint32_t *pixels, int stride)
 {
     uint32_t palette[256];
     for (int i = 0; i < 256; i++) {
@@ -154,7 +168,8 @@ void vga_render(const Vga *v, uint32_t *pixels)
             0xff000000 | (p[0] * 255u / 63 << 16) | (p[1] * 255u / 63 << 8) | p[2] * 255u / 63;
     }
     uint16_t row = (v->crtc[12] << 8) | v->crtc[13];
-    for (int y = 0; y < 200; y++, row += 2 * v->crtc[0x13])
-        for (int x = 0; x < 320; x++)
-            *pixels++ = palette[v->plane[x & 3][(uint16_t)(row + x / 4)]];
+    int height = vga_height(v);
+    for (int y = 0; y < height; y++, row += 2 * v->crtc[0x13])
+        for (int x = 0; x < VGA_WIDTH; x++)
+            pixels[y * stride + x] = palette[v->plane[x & 3][(uint16_t)(row + x / 4)]];
 }

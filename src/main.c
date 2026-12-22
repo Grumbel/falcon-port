@@ -23,7 +23,6 @@ typedef struct {
     SDL_Texture *texture;
     Vga vga;
     uint8_t mode;
-    uint32_t pixels[64000];
     uint64_t next_frame, next_tick, period;
     bool pit_high;
     uint8_t pit_low;
@@ -303,12 +302,26 @@ static void out_port(uc_engine *cpu, uint32_t port, int size, uint32_t value, vo
     }
 }
 
-static bool present(Host *h)
+static bool present(Host *h, bool capture)
 {
-    vga_render(&h->vga, h->pixels);
-    return SDL_UpdateTexture(h->texture, NULL, h->pixels, 320 * 4) &&
-           SDL_RenderClear(h->renderer) && SDL_RenderTexture(h->renderer, h->texture, NULL, NULL) &&
-           SDL_RenderPresent(h->renderer);
+    int height = vga_height(&h->vga);
+    if (!h->texture || h->texture->h != height) {
+        if (h->dos.trace)
+            fprintf(stderr, "VGA %dx%d CRTC[09]=%02x\n", VGA_WIDTH, height, h->vga.crtc[9]);
+        SDL_DestroyTexture(h->texture);
+        h->texture = SDL_CreateTexture(h->renderer, SDL_PIXELFORMAT_ARGB8888,
+                                       SDL_TEXTUREACCESS_STREAMING, VGA_WIDTH, height);
+        if (!h->texture || !SDL_SetTextureScaleMode(h->texture, SDL_SCALEMODE_NEAREST))
+            return false;
+    }
+    SDL_Surface *frame;
+    if (!SDL_LockTextureToSurface(h->texture, NULL, &frame))
+        return false;
+    vga_render(&h->vga, frame->pixels, frame->pitch / sizeof(uint32_t));
+    bool ok = !capture || SDL_SavePNG(frame, h->snapshot);
+    SDL_UnlockTexture(h->texture);
+    return ok && SDL_RenderClear(h->renderer) &&
+           SDL_RenderTexture(h->renderer, h->texture, NULL, NULL) && SDL_RenderPresent(h->renderer);
 }
 
 static void events(Host *h)
@@ -385,21 +398,16 @@ static void block(uc_engine *cpu, uint64_t pc, uint32_t size, void *user)
         events(h);
         if (h->done)
             return;
-        if (h->mode == 19 && !present(h)) {
+        bool capture = h->snapshot && SDL_GetTicks() - h->start_ms >= h->snapshot_ms;
+        if (h->mode == 19 && !present(h, capture)) {
             fprintf(stderr, "Render failed: %s\n", SDL_GetError());
             stop(h, 1);
             return;
         }
         h->next_frame = now + SDL_NS_PER_SECOND / 70;
-        if (h->snapshot && SDL_GetTicks() - h->start_ms >= h->snapshot_ms) {
+        if (capture) {
             fprintf(stderr, "Frame at %05lx mode %x\n", (unsigned long)pc, h->mode);
-            SDL_Surface *s =
-                SDL_CreateSurfaceFrom(320, 200, SDL_PIXELFORMAT_ARGB8888, h->pixels, 1280);
-            bool ok = s && SDL_SavePNG(s, h->snapshot);
-            if (!ok)
-                fprintf(stderr, "Cannot save %s: %s\n", h->snapshot, SDL_GetError());
-            SDL_DestroySurface(s);
-            stop(h, ok && h->mode == 19 ? 0 : 1);
+            stop(h, h->mode == 19 ? 0 : 1);
             return;
         }
     }
@@ -548,10 +556,7 @@ static int run(Host *h, const char *dir)
         !SDL_CreateWindowAndRenderer("Falcon 3.0 Gold", 960, 720, SDL_WINDOW_RESIZABLE, &h->window,
                                      &h->renderer))
         goto sdl_error;
-    h->texture = SDL_CreateTexture(h->renderer, SDL_PIXELFORMAT_ARGB8888,
-                                   SDL_TEXTUREACCESS_STREAMING, 320, 200);
-    if (!h->texture || !SDL_SetTextureScaleMode(h->texture, SDL_SCALEMODE_NEAREST) ||
-        !SDL_SetRenderLogicalPresentation(h->renderer, 320, 240,
+    if (!SDL_SetRenderLogicalPresentation(h->renderer, 320, 240,
                                           SDL_LOGICAL_PRESENTATION_LETTERBOX))
         goto sdl_error;
     uc_engine *cpu = NULL;

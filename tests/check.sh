@@ -12,6 +12,15 @@ printf '300 move 123 67\n400 down mouse1\n' > mouse.txt
 timeout 15s falcon-sdl3 --replay mouse.txt game
 test "$(cat game/falcon-saves/SAVE.DAT)" = TEST
 test "$(cat game/SAVE.DAT)" = BASE
+
+# The bottom-right pixels come from different rows of the same VGA page.
+nasm -f bin "$2" -o game/FALCONCD.EXE
+timeout 15s falcon-sdl3 --snapshot 200 logo.png game
+printf '100 down Space\n' > key.txt
+timeout 15s falcon-sdl3 --replay key.txt --snapshot 300 normal.png game
+test "$(magick logo.png -format '%wx%h %[hex:p{319,399}]' info:)" = '320x400 00FF00FF'
+test "$(magick normal.png -format '%wx%h %[hex:p{319,199}]' info:)" = '320x200 FF0000FF'
+
 printf MZ > game/FALCONCD.EXE
 if falcon-sdl3 game 2> error.log; then
     echo "Truncated MZ accepted" >&2

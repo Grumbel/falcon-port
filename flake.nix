@@ -20,9 +20,9 @@
         in {
           inherit (packages) download extract falcon;
           host = pkgs.runCommand "falcon-host-test" {
-            nativeBuildInputs = [ packages.falcon-sdl3 pkgs.cdrkit pkgs.nasm ];
+            nativeBuildInputs = [ packages.falcon-sdl3 pkgs.cdrkit pkgs.nasm pkgs.imagemagick ];
           } ''
-            bash ${./tests/check.sh} ${./tests/host.asm}
+            bash ${./tests/check.sh} ${./tests/host.asm} ${./tests/vga.asm}
             touch "$out"
           '';
         });

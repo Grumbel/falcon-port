@@ -5,6 +5,10 @@ mkdir -p disc/F3CD game
 printf TEST > disc/F3CD/TEST.BIN
 printf BASE > game/SAVE.DAT
 touch outside
+# The save directory adds B and E and replaces D.
+mkdir game/falcon-saves
+for name in E D B; do touch "game/falcon-saves/$name.RFM"; done
+for name in F C A D; do touch "game/$name.RFM"; done
 genisoimage -quiet -V FALCONGOLD -o game/game.gld disc
 nasm -f bin "$1" -o game/FALCONCD.EXE
 export SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy

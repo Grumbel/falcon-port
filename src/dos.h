@@ -1,7 +1,6 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 #pragma once
 
-#include <dirent.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -24,8 +23,8 @@ typedef struct {
     char copy_on_write[HANDLES][128];
     uint32_t dta;
     uint16_t blocks[END_SEG];
-    DIR *search[2];
-    char pattern[128];
+    char (*found)[13]; // Sorted names of the current search
+    size_t found_count, found_next;
     char opened[128]; // Successful INT 21h/3Dh in the current call
     bool trace;
 } Dos;

@@ -128,6 +128,29 @@ start:
     int 0x21
     jc fail
 
+    ; List the files of both roots in alphabetical order.
+    mov dx,dta
+    mov ah,0x1a
+    int 0x21
+    mov dx,pattern
+    xor cx,cx
+    mov ah,0x4e
+    mov si,'A'
+.find:
+    int 0x21
+    jc fail
+    mov ax,si
+    cmp [dta+30],al
+    jne fail
+    inc si
+    mov ah,0x4f
+    cmp si,'F'
+    jbe .find
+    int 0x21
+    jnc fail
+    cmp ax,18
+    jne fail
+
     ; A guest path must not escape the mounted drive.
     mov dx,escape
     mov ax,0x3d00
@@ -163,5 +186,7 @@ relocated: dw 0
 cdname: db 'D:\f3cd\test.bin',0
 filename: db 'C:\save.dat',0
 escape: db '..\outside',0
+pattern: db 'C:\*.rfm',0
 buffer: dd 0
+dta: times 43 db 0
 end:

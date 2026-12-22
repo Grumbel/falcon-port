@@ -3,10 +3,12 @@
 #include "dos.h"
 #include "clock.h"
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <linux/openat2.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -52,11 +54,9 @@ bool dos_init(Dos *d, const char *path, const char *saves)
 
 static void end_search(Dos *d)
 {
-    for (int i = 0; i < 2; i++)
-        if (d->search[i]) {
-            closedir(d->search[i]);
-            d->search[i] = NULL;
-        }
+    free(d->found);
+    d->found = NULL;
+    d->found_count = d->found_next = 0;
 }
 
 void dos_close(Dos *d)
@@ -225,32 +225,75 @@ static void fail(Regs *r, int error)
     r->ax = error;
 }
 
-static void find_next(Dos *d, uint8_t *mem, Regs *r)
+static int compare_names(const void *a, const void *b)
 {
+    int order = strcasecmp(a, b);
+    return order ? order : strcmp(a, b);
+}
+
+/* The game lists files in the order DOS returns them. Linux directories
+   have no useful order, so sort the names of both roots like DOSBox. */
+static bool find_first(Dos *d, const char *pattern)
+{
+    end_search(d);
+    if (!strcmp(pattern, "*.*"))
+        pattern = "*";
+    const int roots[] = {d->save, d->root};
     for (int i = 0; i < 2; i++) {
+        int fd = openat(roots[i], ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        DIR *dir = fd < 0 ? NULL : fdopendir(fd);
+        if (!dir) {
+            if (fd >= 0)
+                close(fd);
+            continue;
+        }
         struct dirent *e;
-        while (d->search[i] && (e = readdir(d->search[i]))) {
+        while ((e = readdir(dir))) {
             char *n = e->d_name;
-            if (n[0] == '.' || strlen(n) > 12 || fnmatch(d->pattern, n, FNM_CASEFOLD))
-                continue;
             struct stat st;
+            if (n[0] == '.' || strlen(n) > 12 || fnmatch(pattern, n, FNM_CASEFOLD))
+                continue;
+            // Saved files replace those of the game.
             if (i && !fstatat(d->save, n, &st, AT_SYMLINK_NOFOLLOW))
                 continue;
-            if (fstatat(dirfd(d->search[i]), n, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode))
-                continue;
-            if (d->dta + 43 > RAM) {
-                fail(r, 5);
-                return;
+            void *found = realloc(d->found, (d->found_count + 1) * sizeof *d->found);
+            if (!found) {
+                closedir(dir);
+                end_search(d);
+                return false;
             }
-            uint8_t *out = mem + d->dta;
-            memset(out, 0, 43);
-            out[21] = 0x20;
-            put(out + 26, st.st_size);
-            put(out + 28, st.st_size >> 16);
-            strcpy((char *)out + 30, n);
-            r->ax = 0;
+            d->found = found;
+            strcpy(d->found[d->found_count++], n);
+        }
+        closedir(dir);
+    }
+    if (d->found_count)
+        qsort(d->found, d->found_count, sizeof *d->found, compare_names);
+    return true;
+}
+
+static void find_next(Dos *d, uint8_t *mem, Regs *r)
+{
+    while (d->found_next < d->found_count) {
+        const char *n = d->found[d->found_next++];
+        struct stat st;
+        if (fstatat(d->save, n, &st, AT_SYMLINK_NOFOLLOW) &&
+            fstatat(d->root, n, &st, AT_SYMLINK_NOFOLLOW))
+            continue;
+        if (!S_ISREG(st.st_mode))
+            continue;
+        if (d->dta + 43 > RAM) {
+            fail(r, 5);
             return;
         }
+        uint8_t *out = mem + d->dta;
+        memset(out, 0, 43);
+        out[21] = 0x20;
+        put(out + 26, st.st_size);
+        put(out + 28, st.st_size >> 16);
+        strcpy((char *)out + 30, n);
+        r->ax = 0;
+        return;
     }
     end_search(d);
     fail(r, 18);
@@ -382,10 +425,10 @@ bool dos_int(Dos *d, uc_engine *cpu, uint8_t *mem, Regs *r)
             break;
         }
         if (fn == 0x4e && !cd) {
-            end_search(d);
-            strcpy(d->pattern, strcmp(name, "*.*") ? name : "*");
-            d->search[0] = fdopendir(openat(d->save, ".", O_RDONLY | O_DIRECTORY));
-            d->search[1] = fdopendir(openat(d->root, ".", O_RDONLY | O_DIRECTORY));
+            if (!find_first(d, name)) {
+                fail(r, 8);
+                break;
+            }
             find_next(d, mem, r);
             break;
         }

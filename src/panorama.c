@@ -318,6 +318,10 @@ void panorama_block(PanoramaCapture *p, uc_engine *cpu, const uint8_t *m, const 
     p->mem[CODE + 0x7389] = p->mem[CODE + 0x7618] = 0xcb; // RETF
     p->mem[CODE + 0x97d3] = 0xeb;                         // JMP 980c
     p->mem[CODE + 0x97d4] = 0x980c - 0x97d5;
+    // The ground still has to tell what is visible, objects depend on it.
+    p->mem[CODE + 0x88d1] = 0xeb; // JMP 88d7
+    p->mem[CODE + 0x88d2] = 0x88d7 - 0x88d3;
+    memset(p->mem + CODE + 0x8900, 0x90, 3); // NOP instead of CALL 0118
     void *values[REGISTERS];
     memset(p->regs, 0, sizeof p->regs);
     for (int i = 0; i < REGISTERS; ++i)

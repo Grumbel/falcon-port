@@ -32,6 +32,8 @@ typedef struct {
     uint8_t coverage; // Set pixels in the 8x8 fill mask, 64 when solid
     bool cull;
     uint16_t first, count; // Points, or the index of a sprite
+    bool shaded;           // Between the colors of up to four corners
+    uint8_t shades[4];
 } SceneCommand;
 
 /* A bitmap that faces the viewer, such as the sun or smoke */

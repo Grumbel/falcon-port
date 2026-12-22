@@ -18,6 +18,7 @@ Workspace offsets are in segment `731e`.
 | `1066` | Horizon alone. The colors are at workspace `346e` (sky) and `346d` (ground). |
 | `a0ce` | Polygon, for terrain and models alike. DS:SI points to the count followed by references into the transformed points at workspace `441e`. The byte at CS:7a enables culling, CS:7b the 8×8 fill mask at CS:50. CS:6a has the final color. |
 | `a257` | A polygon that survived culling and clipping, including its outline. |
+| `8826` | Part of the height field, with one color or a shade per corner if CS:82cb is set. AL has the color, DS:SI the count and offsets of the points at BX. Called from `09ca:24ca`. |
 | `9790`, `97d3` | Connected lines and one visible segment. |
 | `7389` | Bitmap of a fixed size. The sun is an object seven million units away. |
 | `7618` | Bitmap that scales with the distance, for smoke and explosions. |
@@ -40,6 +41,14 @@ size word at +20h gives the scale. A model unit is 16/size world units,
 or -size/16 if negative, and flag 80h at +24h selects 16. Terrain uses
 size world units. Both are multiplied by two to the power of CS:26.
 Workspace `3838` rotates the model to world axes unless CS:7d is set.
+
+The height field consists of three nested grids of 8x8 points with
+spacings of 0ccdh units times 16, 4 and 1, at `69d1:0c65`, `1465` and
+`1c65`. The guest adds up rounded steps in camera space. The capture
+starts from the operands that `09ca:3f5d` patches into its code and from
+the heights at `69d1:47a9`, `4769` and `46e9` instead. The files `ALT.*`
+hold the heights in steps of 256 units, with an index of 32x32 regions
+at 1000h and 16x16 heights for each from 1800h.
 
 Bitmaps start at ES:SI with the offset of the center as two words, a
 flag for packed pixels, the transparent color, the largest size in
@@ -135,6 +144,13 @@ looks too wide.
 ## Verification
 
 `--virtual-clock` advances the guest by a fixed 250 ns per basic block.
+Instant Action takes place in Kuwait, on flat ground. Files in the saves
+directory replace those of the game, so another theater's `ALT`,
+`ISLDAT`, `ILS`, `ALTPAL`, `COMED` and `MAPOBJ` (or `SMAPOBJ`) under the
+names `ALT.IRQ` and so on, the latter as `SMAPOBJ.IRQ`, show its
+landscape. Hills also need the byte at `177c:5dde` set to ffh when
+`5de7` reads it, and shades the word at `5dd9` set to zero.
+
 A replay with fresh saves then gives identical frames on each run,
 regardless of the machine's load. `tools/compare.py` (Python with
 Pillow) scales a screenshot to the VGA size and counts pixels without a
@@ -150,7 +166,9 @@ tools/compare.py local/vga.png local/window.png
 In cockpit, chase, satellite, track and padlock views of Instant Action
 the difference stayed below 0.6% of the pixels. The remainder lies on
 outlines and on nearby models, where the guest rounds the position.
-A night mission showed the same colors as the page. Ground attack and the
+Hills in six theaters differed by up to 0.7% from a low altitude, more
+where smooth shades replace the bands of the original. A night mission
+showed the same colors as the page. Ground attack and the
 other aircraft are untested.
 
 Drawing both eyes at 2016x2240 took 3.2 ms on a Radeon RX 6700. The

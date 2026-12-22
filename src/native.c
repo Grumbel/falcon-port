@@ -29,7 +29,7 @@ static const char flat_vertex[] =
     "INPUT vec3 a; INPUT vec3 b; INPUT vec2 corner; INPUT vec2 paint;\n"
     "uniform mat4 projection; uniform vec2 pixel; uniform vec2 heading; out float "
     "gl_ClipDistance[2];\n"
-    "flat OUTPUT int color; flat OUTPUT float alpha;\n"
+    "OUTPUT float color; flat OUTPUT float alpha;\n"
     "void main(){\n"
     " vec4 p=projection*vec4(a,1.0); vec3 at=a;\n"
     " if(corner.x!=0.0){\n"
@@ -45,11 +45,16 @@ static const char flat_vertex[] =
     // Limits a panorama face to a quarter turn, with some overlap
     " float ahead=1.002*dot(at.xz,heading), right=dot(at.xz,vec2(heading.y,-heading.x));\n"
     " gl_ClipDistance[0]=ahead-right; gl_ClipDistance[1]=ahead+right;\n"
-    " gl_Position=p; color=int(paint.x+0.5); alpha=paint.y;\n"
+    " gl_Position=p; color=paint.x; alpha=paint.y;\n"
     "}\n";
 static const char flat_fragment[] =
-    "flat in int color; flat in float alpha; out vec4 result; uniform sampler2D palette;\n"
-    "void main(){ result=vec4(texelFetch(palette,ivec2(color,0),0).rgb,alpha); }\n";
+    "in float color; flat in float alpha; out vec4 result; uniform sampler2D palette;\n"
+    "void main(){\n"
+    // Whole colors may be slightly off after the interpolation.
+    " float c=clamp(color,0.0,255.0), n=floor(c+0.002), part=max(c-n-0.002,0.0);\n"
+    " vec4 a=texelFetch(palette,ivec2(n,0),0), b=texelFetch(palette,ivec2(min(n+1.0,255.0),0),0);\n"
+    " result=vec4(mix(a,b,part).rgb,alpha);\n"
+    "}\n";
 
 static const char quad_vertex[] = "OUTPUT vec2 pos;\n"
                                   "void main(){ pos=vec2(gl_VertexID&1,gl_VertexID>>1);\n"
@@ -306,7 +311,9 @@ static void polygon(const ScenePoint *p, const SceneCommand *c, float focal)
     unsigned count = triangulate((const float (*)[3])p, c->count, order);
     Vertex *v = append(count);
     for (unsigned i = 0; v && i < count; ++i)
-        v[i] = (Vertex){.a = p[order[i]], .color = c->color, .alpha = c->coverage / 64.f};
+        v[i] = (Vertex){.a = p[order[i]],
+                        .color = c->shaded ? c->shades[order[i]] : c->color,
+                        .alpha = c->coverage / 64.f};
     if (thin(seen, c->count, focal)) {
         ScenePoint ends[2] = {p[c->count - 1], p[0]};
         line(p, c->count, c);

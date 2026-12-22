@@ -7,6 +7,7 @@
 #include <epoxy/gl.h>
 #include <assert.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 static Vga vga;
@@ -35,9 +36,64 @@ static void concave(void)
     assert(area == 20);
 }
 
+/* A shaded triangle of the height field, rounded like the guest does */
+static void ground(void)
+{
+    enum { CODE = 0x177c0, WORK = 0x731e0, GROUND = 0x9ca0, DATA = 0x69d10, POINTS = 0x1465 };
+    static uint8_t mem[0x110000];
+    static SceneCapture s;
+    uint8_t tag = 0;
+    scene_init(&s, &tag);
+    s.checked = s.supported = true;
+    for (int i = 0; i < 3; ++i)
+        put(mem + WORK + 0x3820 + 8 * i, 0x7fff);
+    mem[CODE + 0x82cb] = 1;
+    put(mem + GROUND + 0x4323, -5); // First column and row
+    put(mem + GROUND + 0x43d1, 6);
+    put(mem + GROUND + 0x436a, 100); // Position of the camera in its cell
+    put(mem + GROUND + 0x4418, 50);
+    put(mem + GROUND + 0x158, 2000); // Altitude
+    memset(mem + DATA + 0x4769, 1, 64);
+    const int refs[] = {0, 1, 9};
+    put(mem + DATA, 3);
+    for (int i = 0; i < 3; ++i) {
+        uint8_t *point = mem + DATA + POINTS + 16 * refs[i];
+        put(mem + DATA + 2 + 2 * i, 16 * refs[i]);
+        put(point, (refs[i] % 8 - 5) * 0xccd - 100 + 2);
+        put(point + 2, (2000 - 256) / 4 - 1);
+        put(point + 4, (6 - refs[i] / 8) * 0xccd - 50);
+        point[12] = 208 + i;
+    }
+    put(mem + 0x90000, 0x2506); // Return address
+    put(mem + 0x90002, 0x9ca);
+    uc_engine *cpu;
+    assert(!uc_open(UC_ARCH_X86, UC_MODE_16, &cpu));
+    const int ids[] = {UC_X86_REG_DS, UC_X86_REG_SI, UC_X86_REG_BX, UC_X86_REG_SS, UC_X86_REG_SP};
+    const uint16_t values[] = {DATA / 16, 0, POINTS, 0x9000, 0};
+    for (int i = 0; i < 5; ++i)
+        assert(!uc_reg_write(cpu, ids[i], &values[i]));
+    scene_block(&s, cpu, mem, CODE + 0x8826);
+    const Scene *scene = &s.history[s.current];
+    assert(scene->command_count == 1 && tag == scene->id);
+    const SceneCommand *c = scene->commands;
+    assert(c->kind == SCENE_POLYGON && c->shaded && c->count == 3 && c->shades[2] == 210);
+    const ScenePoint *p = scene->points;
+    assert(p[0].x == 4 * (-5 * 0xccd - 100) && p[0].y == 1744 && p[0].z == 4 * (6 * 0xccd - 50));
+    assert(p[1].x == p[0].x + 4 * 0xccd && p[2].z == p[0].z - 4 * 0xccd);
+    scene_block(&s, cpu, mem, 0x9ca0 + 0x2506);
+    assert(!tag);
+
+    // Other data stays in the units of the guest.
+    put(mem + DATA + POINTS + 2, 3000);
+    scene_block(&s, cpu, mem, CODE + 0x8826);
+    assert(scene->command_count == 2 && fabsf(p[3].y - 12000) < 2);
+    uc_close(cpu);
+}
+
 int main(void)
 {
     concave();
+    ground();
     assert(SDL_Init(SDL_INIT_VIDEO));
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -62,8 +118,10 @@ int main(void)
     }
     scene->command_count = 3;
     scene->commands[0] = (SceneCommand){.kind = SCENE_HORIZON};
-    scene->commands[1] = (SceneCommand){SCENE_POLYGON, 0, 3, 64, true, 0, 4};
-    scene->commands[2] = (SceneCommand){SCENE_POLYGON, 0, 4, 64, true, 4, 4};
+    scene->commands[1] = (SceneCommand){
+        .kind = SCENE_POLYGON, .color = 3, .coverage = 64, .cull = true, .first = 0, .count = 4};
+    scene->commands[2] = (SceneCommand){
+        .kind = SCENE_POLYGON, .color = 4, .coverage = 64, .cull = true, .first = 4, .count = 4};
     static const uint8_t palette[][3] = {{0, 0, 0},  {0, 0, 63},  {0, 63, 0},
                                          {63, 0, 0}, {63, 63, 0}, {63, 63, 63}};
     memcpy(vga.dac, palette, sizeof palette);
@@ -90,6 +148,14 @@ int main(void)
     assert(pixel(130, 100) == 0xff0000 && pixel(126, 110) == 0x00ff00);
     assert(pixel(41, 30) == 0xffffff);
     assert(pixel(100, 170) == 0xff00ff); // Below the viewport
+
+    // Shades run through the palette between the corners.
+    scene->commands[1].shaded = true;
+    memcpy(scene->commands[1].shades, (uint8_t[]){0, 1, 1, 0}, 4);
+    native_scene(found, area);
+    assert((pixel(160, 100) & 0xffff00) == 0 && abs((int)pixel(160, 100) - 128) < 8);
+    assert(pixel(130, 100) < 16 && pixel(190, 100) > 240);
+    scene->commands[1].shaded = false;
 
     // Marks of a forgotten scene show the original pixels.
     scene->id = 9;

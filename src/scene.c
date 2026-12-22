@@ -67,7 +67,7 @@ uint8_t scene_next(const SceneCapture *s)
     uint8_t id = s->history[s->current].id;
     if (id && !s->flipped)
         return id;
-    return id == 255 ? 1 : id + 1;
+    return id + 1 == SCENE_HUD ? 1 : id + 1;
 }
 
 static Scene *next_scene(SceneCapture *s)
@@ -250,8 +250,31 @@ static void owned(SceneCapture *s, uc_engine *cpu, const uint8_t *m)
     }
 }
 
+/* The driver starts with a table of its entries. Each begins with a
+   three byte stub that patches the caller to skip it next time. */
+static void find_driver(SceneCapture *s, const uint8_t *m)
+{
+    static const uint8_t routines[] = {19, 20, 22, 25};
+    s->driver = addr(word(m + CODE + 0x29c2), 0);
+    for (int i = 0; i < 4; ++i)
+        s->hud[i] = s->driver + word(m + s->driver + 2 * routines[i]) + 3;
+}
+
 void scene_block(SceneCapture *s, uc_engine *cpu, const uint8_t *m, uint32_t pc)
 {
+    if (s->driver) {
+        bool inside = pc - s->driver < 0x3000;
+        if (s->symbols && !inside) {
+            s->symbols = false;
+            set_tag(s, 0);
+        }
+        if (inside && !s->end)
+            for (int i = 0; i < 4; ++i)
+                if (pc == s->hud[i]) {
+                    s->symbols = true;
+                    set_tag(s, SCENE_HUD);
+                }
+    }
     if (pc - CODE >= 0x10000)
         return;
     if (s->end == pc) {
@@ -284,6 +307,7 @@ void scene_block(SceneCapture *s, uc_engine *cpu, const uint8_t *m, uint32_t pc)
     case 0x069b:
     case 0x1066:
         if (!s->end) {
+            find_driver(s, m);
             begin(s, cpu, m, SCENE_HORIZON, pc == CODE + 0x069b);
             owned(s, cpu, m);
         }

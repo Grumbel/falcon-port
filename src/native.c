@@ -13,13 +13,14 @@ typedef struct {
     float color, alpha;
 } Vertex;
 
-enum { VERTICES = 65536, ROWS = 1024 };
+enum { VERTICES = 65536, ROWS = VGA_ROWS };
 
 static GLuint flat_program, horizon_program, overlay_program;
 static GLuint vao, empty_vao, buffer, pixel_texture, mark_texture, palette_texture;
 static Vertex vertices[VERTICES];
 static unsigned vertex_count;
 static int page_height;
+static ScenePoint eye; // World position of the viewer, near the origin
 
 /* World axes to clip space. No depth buffer: the guest sorts its objects. */
 static const char flat_vertex[] =
@@ -69,15 +70,31 @@ static const char horizon_fragment[] =
     " result=vec4(ramp(c),1.0);\n"
     "}\n";
 
+static const char overlay_vertex[] = "OUTPUT vec2 pos; uniform mat4 place;\n"
+                                     "void main(){ pos=vec2(gl_VertexID&1,1-(gl_VertexID>>1)); "
+                                     "gl_Position=place*vec4(pos,0.0,1.0); }\n";
+/* Nearest neighbor with antialiased borders. Marks select the layer. */
 static const char overlay_fragment[] =
     "in vec2 pos; out vec4 result; uniform sampler2D palette;\n"
     "uniform usampler2D pixels, marks; uniform vec2 size; uniform uint scene;\n"
+    "uniform int layer; uniform ivec4 view;\n"
+    "vec4 texel(ivec2 p){\n"
+    " p=clamp(p,ivec2(0),ivec2(size)-1);\n"
+    " uint mark=texelFetch(marks,p,0).r;\n"
+    // The guest leaves the first column of its 3D view black.
+    " if(p.x==0&&texelFetch(marks,ivec2(1,p.y),0).r==scene) mark=scene;\n"
+    " bool "
+    "symbol=layer!=0&&mark==255u&&all(greaterThanEqual(p,view.xy))&&all(lessThanEqual(p,view.zw));"
+    "\n"
+    " if((scene!=0u&&mark==scene)||symbol!=(layer==1)) return vec4(0.0);\n"
+    " return vec4(texelFetch(palette,ivec2(texelFetch(pixels,p,0).r,0),0).rgb,1.0);\n"
+    "}\n"
     "void main(){\n"
-    " ivec2 p=ivec2(min(vec2(pos.x,1.0-pos.y)*size,size-1.0));\n"
-    // The guest leaves the first column black.
-    " ivec2 q=ivec2(max(p.x,1),p.y);\n"
-    " if(scene!=0u&&texelFetch(marks,q,0).r==scene) discard;\n"
-    " result=vec4(texelFetch(palette,ivec2(texelFetch(pixels,p,0).r,0),0).rgb,1.0);\n"
+    " vec2 p=pos*size-0.5, base=floor(p);\n"
+    " vec2 w=clamp((p-base-0.5)/max(fwidth(p),1e-4)+0.5,0.0,1.0); ivec2 i=ivec2(base);\n"
+    " result=mix(mix(texel(i),texel(i+ivec2(1,0)),w.x),\n"
+    "  mix(texel(i+ivec2(0,1)),texel(i+ivec2(1,1)),w.x),w.y);\n"
+    " if(result.a==0.0) discard;\n"
     "}\n";
 
 static GLuint texture(GLenum format, int width, int height)
@@ -109,7 +126,7 @@ bool native_init(void)
     static const char *const attributes[] = {"a", "b", "corner", "paint", NULL};
     flat_program = gl_program(false, flat_vertex, flat_fragment, attributes);
     horizon_program = gl_program(false, quad_vertex, horizon_fragment, attributes + 4);
-    overlay_program = gl_program(false, quad_vertex, overlay_fragment, attributes + 4);
+    overlay_program = gl_program(false, overlay_vertex, overlay_fragment, attributes + 4);
     if (!flat_program || !horizon_program || !overlay_program)
         return false;
     samplers(flat_program);
@@ -150,35 +167,38 @@ void native_quit(void)
     glDeleteProgram(overlay_program);
 }
 
-const Scene *native_update(const Vga *vga, const SceneCapture *capture)
+static void upload(GLenum unit, GLuint id, const uint8_t *data)
 {
-    static uint8_t pixels[ROWS * VGA_WIDTH], marks[ROWS * VGA_WIDTH];
+    glActiveTexture(unit);
+    glBindTexture(GL_TEXTURE_2D, id);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, VGA_WIDTH, page_height, GL_RED_INTEGER,
+                    GL_UNSIGNED_BYTE, data);
+}
+
+void native_upload(const VgaPage *page)
+{
     uint8_t palette[768];
     for (int i = 0; i < 768; ++i)
-        palette[i] = vga->dac[i] * 255u / 63;
-    page_height = vga_height(vga);
-    vga_read(vga, pixels, marks);
+        palette[i] = page->dac[i] * 255u / 63;
+    page_height = page->height;
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, pixel_texture);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, VGA_WIDTH, page_height, GL_RED_INTEGER,
-                    GL_UNSIGNED_BYTE, pixels);
-    glActiveTexture(GL_TEXTURE2);
-    glBindTexture(GL_TEXTURE_2D, mark_texture);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, VGA_WIDTH, page_height, GL_RED_INTEGER,
-                    GL_UNSIGNED_BYTE, marks);
+    upload(GL_TEXTURE1, pixel_texture, page->pixels);
+    upload(GL_TEXTURE2, mark_texture, page->marks);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, palette_texture);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGB, GL_UNSIGNED_BYTE, palette);
+}
 
+uint8_t native_scene_id(const VgaPage *page)
+{
     unsigned count[256] = {0}, best = 0;
-    for (int i = 0; i < page_height * VGA_WIDTH; ++i)
-        ++count[marks[i]];
+    for (int i = 0; i < page->height * VGA_WIDTH; ++i)
+        ++count[page->marks[i]];
     count[0] = 0;
-    for (unsigned i = 1; i < 256; ++i)
+    for (unsigned i = 1; i < SCENE_HUD; ++i)
         if (count[i] > count[best])
             best = i;
-    return scene_find(capture, best);
+    return best;
 }
 
 static Vertex *append(unsigned count)
@@ -240,13 +260,16 @@ static bool thin(const ScenePoint *p, unsigned n, float focal)
 static void polygon(const ScenePoint *p, const SceneCommand *c, float focal)
 {
     uint8_t order[192];
-    if (c->count < 3 || (c->cull && backface(p)))
+    ScenePoint seen[64]; // Relative to the viewer
+    for (unsigned i = 0; i < c->count; ++i)
+        seen[i] = (ScenePoint){p[i].x - eye.x, p[i].y - eye.y, p[i].z - eye.z};
+    if (c->count < 3 || (c->cull && backface(seen)))
         return;
     unsigned count = triangulate((const float (*)[3])p, c->count, order);
     Vertex *v = append(count);
     for (unsigned i = 0; v && i < count; ++i)
         v[i] = (Vertex){.a = p[order[i]], .color = c->color, .alpha = c->coverage / 64.f};
-    if (thin(p, c->count, focal)) {
+    if (thin(seen, c->count, focal)) {
         ScenePoint ends[2] = {p[c->count - 1], p[0]};
         line(p, c->count, c);
         line(ends, 2, c);
@@ -330,10 +353,31 @@ static void set_projection(const float clip[16], float focal)
     glUseProgram(flat_program);
     glUniformMatrix4fv(glGetUniformLocation(flat_program, "projection"), 1, GL_FALSE, clip);
     /* Half the width of a VGA pixel in clip space, a little less for
-       crisper lines. The rows are scaled by the projection only. */
-    float x = sqrtf(clip[0] * clip[0] + clip[4] * clip[4] + clip[8] * clip[8]);
-    float y = sqrtf(clip[1] * clip[1] + clip[5] * clip[5] + clip[9] * clip[9]);
-    glUniform2f(glGetUniformLocation(flat_program, "pixel"), .4f * x / focal, .4f * y / focal);
+       crisper lines, but at least half a pixel of the target. */
+    GLint area[4];
+    glGetIntegerv(GL_VIEWPORT, area);
+    float size[2], ww = clip[3] * clip[3] + clip[7] * clip[7] + clip[11] * clip[11];
+    for (int i = 0; i < 2; ++i) {
+        // Scale of the row without the part along W, which is an offset
+        const float *row = clip + i;
+        float w = (row[0] * clip[3] + row[4] * clip[7] + row[8] * clip[11]) / ww, sum = 0;
+        for (int j = 0; j < 3; ++j) {
+            float v = row[4 * j] - w * clip[4 * j + 3];
+            sum += v * v;
+        }
+        size[i] = fmaxf(.4f * sqrtf(sum / ww) / focal, 1.f / (area[2 + i] > 0 ? area[2 + i] : 1));
+    }
+    glUniform2f(glGetUniformLocation(flat_program, "pixel"), size[0], size[1]);
+}
+
+/* The point that a projection maps to X = Y = W = 0 */
+static ScenePoint center(const float clip[16])
+{
+    float rays[9], v[3];
+    unproject(clip, rays);
+    for (int i = 0; i < 3; ++i)
+        v[i] = -(rays[i] * clip[12] + rays[3 + i] * clip[13] + rays[6 + i] * clip[15]);
+    return (ScenePoint){v[0], v[1], v[2]};
 }
 
 static void draw_horizon(const SceneHorizon *h, const float clip[16])
@@ -361,6 +405,7 @@ static void append_command(const Scene *scene, const SceneCommand *c)
 
 void native_scene(const Scene *scene, NativeArea area)
 {
+    eye = (ScenePoint){0, 0, 0};
     glViewport(area.x, area.y, area.width, area.height);
     glEnable(GL_SCISSOR_TEST);
     glEnable(GL_BLEND);
@@ -401,6 +446,7 @@ void native_panorama(const Panorama *p, const float clip[16])
         return;
     float all[16];
     turn(p->camera, clip, all);
+    eye = center(all);
     draw_horizon(&front->horizon[0], all);
     glEnable(GL_BLEND);
     glEnable(GL_CLIP_DISTANCE0);
@@ -423,12 +469,53 @@ void native_panorama(const Panorama *p, const float clip[16])
     glDisable(GL_BLEND);
 }
 
-void native_overlay(const Scene *scene, NativeArea area)
+static void draw_layer(NativeLayer layer, uint8_t scene, const SceneView *view,
+                       const float place[16])
 {
-    glViewport(area.x, area.y, area.width, area.height);
     glUseProgram(overlay_program);
     glUniform2f(glGetUniformLocation(overlay_program, "size"), VGA_WIDTH, page_height);
-    glUniform1ui(glGetUniformLocation(overlay_program, "scene"), scene ? scene->id : 0);
+    glUniform1ui(glGetUniformLocation(overlay_program, "scene"), scene);
+    glUniform1i(glGetUniformLocation(overlay_program, "layer"), layer);
+    if (view)
+        glUniform4i(glGetUniformLocation(overlay_program, "view"), view->left, view->top,
+                    view->right, view->bottom);
+    glUniformMatrix4fv(glGetUniformLocation(overlay_program, "place"), 1, GL_FALSE, place);
     glBindVertexArray(empty_vao);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_BLEND);
+}
+
+void native_overlay(uint8_t scene, NativeArea area)
+{
+    static const float screen[] = {2, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -1, 1, 0, 1};
+    glViewport(area.x, area.y, area.width, area.height);
+    draw_layer(NATIVE_ALL, scene, NULL, screen);
+}
+
+void native_layer(NativeLayer layer, uint8_t scene, const SceneView *view, float distance,
+                  const float clip[16])
+{
+    // Page coordinates from zero to one, then a plane in camera space
+    float unit = distance / view->focal, all[16];
+    const float plane[] = {VGA_WIDTH * unit,
+                           0,
+                           0,
+                           0,
+                           0,
+                           page_height * unit,
+                           0,
+                           0,
+                           0,
+                           0,
+                           1,
+                           0,
+                           -(view->cx + .5f) * unit,
+                           -(view->cy + .5f) * unit,
+                           distance,
+                           1};
+    matrix_multiply(clip, plane, all);
+    draw_layer(layer, scene, view, all);
 }

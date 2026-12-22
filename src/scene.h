@@ -21,6 +21,9 @@ typedef struct {
     float camera[3][3]; // World axis to camera axis
 } SceneView;
 
+/* Pixel mark for lines and text of the head-up display */
+enum { SCENE_HUD = 255 };
+
 enum { SCENE_HORIZON, SCENE_POLYGON, SCENE_LINE };
 
 typedef struct {
@@ -39,7 +42,7 @@ enum { SCENE_POINTS = 32768, SCENE_COMMANDS = 8192, SCENE_VIEWS = 16, SCENE_HIST
 
 /* Commands are in the painter's order of the guest. */
 typedef struct {
-    uint8_t id; // Matches the VGA pixel tags. Zero is unused.
+    uint8_t id; // Matches the VGA pixel marks. Neither zero nor SCENE_HUD.
     unsigned point_count, command_count, view_count;
     SceneView views[SCENE_VIEWS];
     SceneHorizon horizon[SCENE_VIEWS]; // Indexed by view
@@ -55,7 +58,8 @@ typedef struct {
 } SceneObject;
 
 /* Read-only observer of the 3D code in FALCONCD.EXE. While the guest
-   draws something captured here, tag holds the id of the scene.
+   draws something captured here, tag holds the id of the scene. It holds
+   SCENE_HUD for other lines and text, which include the instruments.
    Otherwise it is zero. */
 typedef struct {
     Scene history[SCENE_HISTORY];
@@ -63,8 +67,10 @@ typedef struct {
     uint8_t tag, *vga_tag;
     bool checked, supported, flipped, captured;
     SceneObject object;
-    float widen_x, widen_y; // Undo a squeezed camera matrix, normally 1
-    uint32_t end;           // Block that ends the current draw
+    uint32_t driver, hud[4]; // VGA driver and its entries for text and lines
+    bool symbols;            // Inside one of them
+    float widen_x, widen_y;  // Undo a squeezed camera matrix, normally 1
+    uint32_t end;            // Block that ends the current draw
 } SceneCapture;
 
 void scene_init(SceneCapture *s, uint8_t *vga_tag);

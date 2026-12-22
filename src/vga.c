@@ -163,10 +163,12 @@ int vga_height(const Vga *v)
     return last / repeat + 1;
 }
 
-void vga_read(const Vga *v, uint8_t *pixels, uint8_t *marks)
+void vga_read(const Vga *v, VgaPage *page)
 {
+    uint8_t *pixels = page->pixels, *marks = page->marks;
     uint16_t row = (v->crtc[12] << 8) | v->crtc[13];
-    int height = vga_height(v);
+    int height = page->height = vga_height(v);
+    memcpy(page->dac, v->dac, sizeof page->dac);
     for (int y = 0; y < height; y++, row += 2 * v->crtc[0x13])
         for (int x = 0; x < VGA_WIDTH; x++) {
             uint16_t pos = row + x / 4;

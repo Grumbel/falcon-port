@@ -12,9 +12,10 @@ typedef struct {
 /* Requires a current OpenGL 3.3 core context. */
 bool native_init(void);
 void native_quit(void);
-/* Uploads the visible page. The return value is the scene shown on it,
-   or null if the page has no 3D graphics from the last few frames. */
-const Scene *native_update(const Vga *vga, const SceneCapture *capture);
+/* Uploads a page for the functions below. */
+void native_upload(const VgaPage *page);
+/* The mark of the 3D scene on a page, or zero. */
+uint8_t native_scene_id(const VgaPage *page);
 /* Scene at the resolution of the area, seen from the guest's camera. */
 void native_scene(const Scene *scene, NativeArea area);
 /* World in any direction. The column-major matrix takes the guest's
@@ -23,8 +24,14 @@ void native_scene(const Scene *scene, NativeArea area);
 void native_panorama(const Panorama *panorama, const float clip_from_camera[16]);
 /* The guest's own projection of a view over the whole VGA page. */
 void native_camera(const SceneView *view, float out[16]);
-/* VGA pixels. Leaves out the ones replaced by the scene, if given. */
-void native_overlay(const Scene *scene, NativeArea area);
+/* VGA pixels. Leaves out the ones with the mark of the scene, unless zero. */
+void native_overlay(uint8_t scene, NativeArea area);
+/* Parts of the page in space, along the rays of the guest's camera at the
+   given distance ahead. The HUD consists of the symbols inside the view.
+   The frame is the rest without the world. */
+typedef enum { NATIVE_ALL, NATIVE_HUD, NATIVE_FRAME } NativeLayer;
+void native_layer(NativeLayer layer, uint8_t scene, const SceneView *view, float distance,
+                  const float clip_from_camera[16]);
 
 /* Column-major 4x4 matrices */
 void matrix_multiply(const float a[16], const float b[16], float out[16]);

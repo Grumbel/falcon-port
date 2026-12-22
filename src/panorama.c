@@ -346,10 +346,10 @@ void panorama_show(PanoramaCapture *p, uint8_t id)
     SDL_UnlockMutex(p->lock);
 }
 
-const Panorama *panorama_acquire(PanoramaCapture *p)
+const Panorama *panorama_acquire(PanoramaCapture *p, uint8_t id)
 {
     SDL_LockMutex(p->lock);
-    if (p->fresh) {
+    if (p->fresh && id && p->panorama[p->ready].id == id) {
         unsigned next = p->reading;
         p->reading = p->ready;
         p->ready = next;
@@ -357,5 +357,5 @@ const Panorama *panorama_acquire(PanoramaCapture *p)
     }
     const Panorama *result = &p->panorama[p->reading];
     SDL_UnlockMutex(p->lock);
-    return result->id ? result : NULL;
+    return id && result->id == id ? result : NULL;
 }

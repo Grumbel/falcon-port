@@ -74,6 +74,35 @@ quarter turn with clip planes and applies the camera of the original.
 `--look YAW,PITCH` turns this view in the window. With `--look 0,0` it
 has to match the original just like the regular renderer.
 
+## Virtual reality
+
+With `--vr` the emulation runs in its own thread, so the headset keeps
+its frame rate whatever the guest does. When the guest flips the page,
+the thread publishes the pixels, marks and palette. The main thread
+pairs them with the panorama of the same scene, handles SDL and draws
+both eyes in [vr.c](../src/vr.c). Without a panorama it shows the page
+on a screen two meters away.
+
+The recentered head sits at the guest's camera. Lines and text that the
+guest draws over the world through the VGA driver get mark 255. These
+HUD symbols are drawn 500 m away and stay on their targets when the head
+moves. The remaining pixels form the cockpit at 0.8 m. Both follow the
+rays of the original camera, which cover 53 degrees.
+
+Known limits:
+
+- Explosion and smoke sprites are part of the page and thus appear at the
+  distance of the cockpit, only inside the original view.
+- The world moves at the frame rate of the guest. Only the head's motion
+  is smooth.
+
+Monado can stand in for a headset. Start `monado-service` with
+`XRT_COMPOSITOR_NULL=1 SIMULATED_ENABLE=1` and a private
+`XDG_RUNTIME_DIR`, point `XR_RUNTIME_JSON` to its `openxr_monado.json`
+and add `--vr` to the command below. `--screenshot` then saves the
+mirrored eye. The simulated eyes have non-square pixels, so the picture
+looks too wide.
+
 ## Verification
 
 `--virtual-clock` advances the guest by a fixed 250 ns per basic block.
@@ -92,4 +121,11 @@ tools/compare.py local/vga.png local/window.png
 In cockpit, chase, satellite, track and padlock views of Instant Action
 the difference stayed below 0.6% of the pixels. The remainder lies on
 outlines and on nearby models, where the guest rounds the position.
-Ground attack, night palettes and the other aircraft are untested.
+A night mission showed the same colors as the page. Ground attack and the
+other aircraft are untested.
+
+Drawing both eyes at 2016x2240 took 3.2 ms on a Radeon RX 6700. The
+simulated headset runs at 20 Hz, so higher rates are untested. It used
+EGL. SteamVR needs GLX, where the session and drawing worked on software
+drivers, but copying to the runtime's images failed. EGL failed there as
+well.

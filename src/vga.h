@@ -3,7 +3,7 @@
 #include <unicorn/unicorn.h>
 #include <stdint.h>
 
-enum { VGA_WIDTH = 320 };
+enum { VGA_WIDTH = 320, VGA_ROWS = 1024 };
 
 typedef struct {
     uint8_t plane[4][65536], latch[4];
@@ -14,11 +14,17 @@ typedef struct {
     uint8_t dac[768];
     unsigned dac_write, dac_read;
 } Vga;
+
+/* The visible page as palette indices with their marks */
+typedef struct {
+    uint8_t pixels[VGA_ROWS * VGA_WIDTH], marks[VGA_ROWS * VGA_WIDTH];
+    uint8_t dac[768];
+    int height;
+} VgaPage;
 uc_err vga_map(Vga *v, uc_engine *cpu);
 void vga_reset(Vga *v);
 uint8_t vga_in(Vga *v, unsigned port);
 void vga_out(Vga *v, unsigned port, uint8_t value);
 int vga_height(const Vga *v);
-/* Palette indices and marks of the visible page, VGA_WIDTH per row. */
-void vga_read(const Vga *v, uint8_t *pixels, uint8_t *marks);
+void vga_read(const Vga *v, VgaPage *page);
 void vga_render(const Vga *v, uint32_t *pixels, int stride);

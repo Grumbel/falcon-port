@@ -10,6 +10,7 @@
 #include "player_trace.h"
 #include "native.h"
 #include "panorama.h"
+#include "vr.h"
 #include "cpu.h"
 #include <SDL3/SDL.h>
 #include <epoxy/gl.h>
@@ -21,6 +22,29 @@ typedef struct {
     const char *path;
     bool window; // Otherwise the VGA page
 } Capture;
+
+/* A page with the matching view of the world */
+typedef struct {
+    VgaPage page;
+    uint8_t scene; // Zero for 2D graphics
+    SceneView view;
+    uint64_t ns; // Wall clock
+} Frame;
+
+/* In VR the emulation has its own thread. The main thread owns the
+   window, OpenGL and the headset. */
+typedef struct {
+    SDL_Mutex *lock;
+    SDL_Condition *saved;
+    Frame next, shown;
+    const Panorama *panorama; // Of the shown frame
+    bool fresh, finished;
+    const char *screenshot; // The emulation waits until it is saved
+    bool save_failed;
+    SDL_Event events[256];
+    unsigned event_read, event_write;
+    float mouse_x, mouse_y;
+} Shared;
 
 typedef struct {
     uc_engine *cpu;
@@ -38,7 +62,9 @@ typedef struct {
     int width, height;
     SDL_GLContext gl;       // Native 3D graphics
     SDL_Renderer *renderer; // Original pixels only, without OpenGL
-    bool classic, wide;
+    bool classic, wide, in_vr;
+    Vr *vr;
+    Shared shared;
     SDL_Texture *texture;
     int page_height;
     Vga vga;
@@ -265,6 +291,21 @@ static void interrupt(uc_engine *cpu, uint32_t num, void *user)
     uc_reg_write_batch(cpu, ids, values, 9);
 }
 
+/* Pass the visible page to the main thread. */
+static void publish(Host *h)
+{
+    Shared *s = &h->shared;
+    SDL_LockMutex(s->lock);
+    vga_read(&h->vga, &s->next.page);
+    const Scene *scene = h->classic ? NULL : scene_find(&h->scene, native_scene_id(&s->next.page));
+    s->next.scene = scene ? scene->id : 0;
+    if (scene)
+        s->next.view = scene->views[0];
+    s->next.ns = SDL_GetTicksNS();
+    s->fresh = true;
+    SDL_UnlockMutex(s->lock);
+}
+
 static uint32_t in_port(uc_engine *cpu, uint32_t port, int size, void *user)
 {
     Host *h = user;
@@ -306,6 +347,8 @@ static void out_port(uc_engine *cpu, uint32_t port, int size, uint32_t value, vo
             if (h->panorama)
                 panorama_show(h->panorama, h->scene.history[h->scene.current].id);
             scene_flip(&h->scene);
+            if (h->in_vr && h->mode == 19 && h->vga.index[2] == 0x0d)
+                publish(h); // Both halves of the address are set.
         }
         return;
     }
@@ -365,10 +408,12 @@ static bool present_native(Host *h, const char *screenshot)
     NativeArea area = {box.x, box.y, box.w, box.h};
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
-    const Scene *scene = native_update(&h->vga, &h->scene);
-    if (h->classic)
-        scene = NULL;
-    const Panorama *panorama = h->panorama ? panorama_acquire(h->panorama) : NULL;
+    static VgaPage page;
+    vga_read(&h->vga, &page);
+    native_upload(&page);
+    const Scene *scene = h->classic ? NULL : scene_find(&h->scene, native_scene_id(&page));
+    const Panorama *panorama =
+        h->panorama && scene ? panorama_acquire(h->panorama, scene->id) : NULL;
     if (scene && panorama) {
         float camera[16], look[16], all[16];
         native_camera(&scene->views[0], camera);
@@ -379,7 +424,7 @@ static bool present_native(Host *h, const char *screenshot)
     } else if (scene)
         native_scene(scene, area);
     if (!panorama || !(h->look[0] || h->look[1]))
-        native_overlay(scene, area);
+        native_overlay(scene ? scene->id : 0, area);
     if (screenshot && !save_window(screenshot, width, height))
         return false;
     GLenum e = glGetError();
@@ -435,8 +480,9 @@ static bool open_window(Host *h)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
-    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
+    // The mirror of an eye cannot be scaled into a multisampled window.
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, !h->in_vr);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, h->in_vr ? 0 : 4);
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
     h->window = SDL_CreateWindow(title, h->width, h->height, flags | SDL_WINDOW_OPENGL);
     if (h->window && (h->gl = SDL_GL_CreateContext(h->window))) {
@@ -456,75 +502,114 @@ static bool open_window(Host *h)
     return h->window && (h->renderer = SDL_CreateRenderer(h->window, NULL));
 }
 
+/* Alt+Enter. Only the main thread may change the window. */
+static bool window_key(Host *h, const SDL_Event *e)
+{
+    if ((e->type != SDL_EVENT_KEY_DOWN && e->type != SDL_EVENT_KEY_UP) ||
+        e->key.key != SDLK_RETURN || !(e->key.mod & SDL_KMOD_ALT))
+        return false;
+    if (e->key.down && !e->key.repeat)
+        SDL_SetWindowFullscreen(h->window,
+                                !(SDL_GetWindowFlags(h->window) & SDL_WINDOW_FULLSCREEN));
+    return true;
+}
+
+static void guest_event(Host *h, const SDL_Event *event)
+{
+    SDL_Event e = *event;
+    if (e.type == SDL_EVENT_QUIT) {
+        stop(h, 0);
+        return;
+    }
+    if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) {
+        if (h->dos.trace)
+            fprintf(stderr, "key sc %x repeat %x\n", e.key.scancode, e.key.repeat);
+        if (e.key.repeat)
+            return;
+        if (e.key.scancode == SDL_SCANCODE_SCROLLLOCK) {
+            h->classic ^= e.key.down;
+            return;
+        }
+        unsigned sc = e.key.scancode;
+        uint8_t scan = sc < SDL_arraysize(scan_table) ? scan_table[sc] : 0;
+        if (!scan)
+            return;
+        if (h->key_write - h->key_read < 128)
+            h->scans[h->key_write++ % 128] = scan | (e.key.down ? 0 : 128);
+        if (e.key.down && word(h->mem + 9 * 4 + 2) == 0xf000 && h->back - h->front < 64)
+            h->keys[h->back++ % 64] = scan << 8 | (e.key.key < 128 ? e.key.key : 0);
+        h->mem[0x417] =
+            (!!(e.key.mod & SDL_KMOD_RSHIFT)) | ((!!(e.key.mod & SDL_KMOD_LSHIFT)) << 1) |
+            ((!!(e.key.mod & SDL_KMOD_CTRL)) << 2) | ((!!(e.key.mod & SDL_KMOD_ALT)) << 3);
+    }
+    if (e.type == SDL_EVENT_MOUSE_MOTION) {
+        int w, height;
+        SDL_GetWindowSize(h->window, &w, &height);
+        SDL_FRect box = display_box(w, height);
+        if (box.w < 1 || box.h < 1)
+            return;
+        h->mouse_events |= 1;
+        h->mouse_dx += e.motion.xrel * 320 / box.w;
+        h->mouse_dy += e.motion.yrel * 480 / box.h;
+        h->mouse_x = SDL_clamp((int)((e.motion.x - box.x) * 320 / box.w) * 2, 0, 639);
+        h->mouse_y = SDL_clamp((int)((e.motion.y - box.y) * 200 / box.h), 0, 199);
+        if (h->dos.trace)
+            fprintf(stderr, "mouse %d %d mask %x\n", h->mouse_x, h->mouse_y, h->mouse_mask);
+    }
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        int b = e.button.button == 1 ? 1 : 2;
+        unsigned index = (b - 1) * 2 + !e.button.down;
+        h->count[index]++;
+        h->last_x[index] = h->mouse_x;
+        h->last_y[index] = h->mouse_y;
+        h->mouse_events |= 2 << index;
+        if (e.button.down)
+            h->buttons |= b;
+        else
+            h->buttons &= ~b;
+    }
+}
+
 static void events(Host *h)
 {
     while (h->replay.file && !*h->replay.wait_open &&
            clock_ms() - h->replay.epoch >= h->replay.at) {
-        if (!SDL_PushEvent(&h->replay.event) || !replay_next(&h->replay, h->window)) {
+        bool ok = true;
+        if (h->in_vr)
+            guest_event(h, &h->replay.event);
+        else
+            ok = SDL_PushEvent(&h->replay.event);
+        if (!ok || !replay_next(&h->replay, h->window)) {
             stop(h, 1);
             return;
         }
     }
     SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-        if (e.type == SDL_EVENT_QUIT) {
-            stop(h, 0);
-            return;
-        }
-        if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) {
-            if (h->dos.trace)
-                fprintf(stderr, "key sc %x repeat %x\n", e.key.scancode, e.key.repeat);
-            if (e.key.repeat)
-                continue;
-            if (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)) {
-                if (e.key.down)
-                    SDL_SetWindowFullscreen(
-                        h->window, !(SDL_GetWindowFlags(h->window) & SDL_WINDOW_FULLSCREEN));
-                continue;
-            }
-            if (e.key.scancode == SDL_SCANCODE_SCROLLLOCK) {
-                h->classic ^= e.key.down;
-                continue;
-            }
-            unsigned sc = e.key.scancode;
-            uint8_t scan = sc < SDL_arraysize(scan_table) ? scan_table[sc] : 0;
-            if (!scan)
-                continue;
-            if (h->key_write - h->key_read < 128)
-                h->scans[h->key_write++ % 128] = scan | (e.key.down ? 0 : 128);
-            if (e.key.down && word(h->mem + 9 * 4 + 2) == 0xf000 && h->back - h->front < 64)
-                h->keys[h->back++ % 64] = scan << 8 | (e.key.key < 128 ? e.key.key : 0);
-            h->mem[0x417] =
-                (!!(e.key.mod & SDL_KMOD_RSHIFT)) | ((!!(e.key.mod & SDL_KMOD_LSHIFT)) << 1) |
-                ((!!(e.key.mod & SDL_KMOD_CTRL)) << 2) | ((!!(e.key.mod & SDL_KMOD_ALT)) << 3);
-        }
-        if (e.type == SDL_EVENT_MOUSE_MOTION) {
-            int w, height;
-            SDL_GetWindowSize(h->window, &w, &height);
-            SDL_FRect box = display_box(w, height);
-            if (box.w < 1 || box.h < 1)
-                continue;
-            h->mouse_events |= 1;
-            h->mouse_dx += e.motion.xrel * 320 / box.w;
-            h->mouse_dy += e.motion.yrel * 480 / box.h;
-            h->mouse_x = SDL_clamp((int)((e.motion.x - box.x) * 320 / box.w) * 2, 0, 639);
-            h->mouse_y = SDL_clamp((int)((e.motion.y - box.y) * 200 / box.h), 0, 199);
-            if (h->dos.trace)
-                fprintf(stderr, "mouse %d %d mask %x\n", h->mouse_x, h->mouse_y, h->mouse_mask);
-        }
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-            int b = e.button.button == 1 ? 1 : 2;
-            unsigned index = (b - 1) * 2 + !e.button.down;
-            h->count[index]++;
-            h->last_x[index] = h->mouse_x;
-            h->last_y[index] = h->mouse_y;
-            h->mouse_events |= 2 << index;
-            if (e.button.down)
-                h->buttons |= b;
-            else
-                h->buttons &= ~b;
-        }
+    if (h->in_vr) {
+        Shared *s = &h->shared;
+        SDL_LockMutex(s->lock);
+        while (!h->done && s->event_read != s->event_write)
+            guest_event(h, &s->events[s->event_read++ % SDL_arraysize(s->events)]);
+        SDL_UnlockMutex(s->lock);
+        return;
     }
+    while (!h->done && SDL_PollEvent(&e))
+        if (!window_key(h, &e))
+            guest_event(h, &e);
+}
+
+/* Lets the main thread save the picture for the left eye. */
+static bool save_eye(Host *h, const char *path)
+{
+    Shared *s = &h->shared;
+    publish(h);
+    SDL_LockMutex(s->lock);
+    s->screenshot = path;
+    while (s->screenshot)
+        SDL_WaitCondition(s->saved, s->lock);
+    bool ok = !s->save_failed;
+    SDL_UnlockMutex(s->lock);
+    return ok || SDL_SetError("Cannot save %s", path);
 }
 
 static void poll(Host *h, uc_engine *cpu, uint64_t pc)
@@ -536,7 +621,11 @@ static void poll(Host *h, uc_engine *cpu, uint64_t pc)
         if (h->done)
             return;
         // Nobody watches a virtual clock.
-        bool ok = h->mode != 19 || clock_virtual || present(h, NULL);
+        bool ok = true;
+        if (h->mode == 19 && h->in_vr)
+            publish(h);
+        else if (h->mode == 19 && !clock_virtual)
+            ok = present(h, NULL);
         while (ok && h->capture < h->capture_count &&
                clock_ms() - h->start_ms >= h->captures[h->capture].ms) {
             const Capture *c = &h->captures[h->capture++];
@@ -545,7 +634,9 @@ static void poll(Host *h, uc_engine *cpu, uint64_t pc)
                 stop(h, 1);
                 return;
             }
-            ok = c->window ? present(h, c->path) : save_page(h, c->path);
+            ok = !c->window ? save_page(h, c->path)
+                 : h->in_vr ? save_eye(h, c->path)
+                            : present(h, c->path);
             if (ok && h->capture == h->capture_count) {
                 stop(h, 0);
                 return;
@@ -660,6 +751,201 @@ static void enter_irq(Host *h)
     h->mouse_events = 0;
 }
 
+static int emulate(Host *h)
+{
+    while (!h->done) {
+        uc_err e = uc_emu_start(h->cpu, h->resume, RAM, 0, 0);
+        if (h->done)
+            break;
+        if (e || (!h->irq && !h->fault)) {
+            uint16_t cs, ip;
+            uc_reg_read(h->cpu, UC_X86_REG_CS, &cs);
+            uc_reg_read(h->cpu, UC_X86_REG_IP, &ip);
+            fprintf(stderr, "Stopped at %04x:%04x: Unicorn: %s\n", cs, ip, uc_strerror(e));
+            return 1;
+        }
+        h->fault = false;
+        enter_irq(h);
+    }
+    return h->result;
+}
+
+static int SDLCALL emulation_thread(void *user)
+{
+    Host *h = user;
+    int result = emulate(h);
+    SDL_LockMutex(h->shared.lock);
+    h->shared.finished = true;
+    SDL_UnlockMutex(h->shared.lock);
+    return result;
+}
+
+/* Distances in meters. The symbols of the HUD are focused far away, so
+   they stay on their targets when the head moves. */
+static const float hud_distance = 500, cockpit_distance = 0.8f, screen_distance = 2;
+
+static void draw_eye(void *user, const float clip[16])
+{
+    const Host *h = user;
+    const Frame *f = &h->shared.shown;
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (h->shared.panorama) {
+        // The seat is the guest's camera. One world unit is half a foot.
+        const float scale[16] = {
+            SCENE_METERS, 0, 0, 0, 0, SCENE_METERS, 0, 0, 0, 0, SCENE_METERS, 0, 0, 0, 0, 1};
+        float world[16];
+        matrix_multiply(clip, scale, world);
+        native_panorama(h->shared.panorama, world);
+        native_layer(NATIVE_HUD, f->scene, &f->view, hud_distance, clip);
+        native_layer(NATIVE_FRAME, f->scene, &f->view, cockpit_distance, clip);
+    } else if (f->page.height) {
+        // A flat 4:3 screen, 60 degrees wide
+        const SceneView view = {.cx = VGA_WIDTH / 2 - .5f,
+                                .cy = f->page.height / 2.f - .5f,
+                                .focal = VGA_WIDTH / 2 / .57735f};
+        const float aspect[16] = {1, 0, 0, 0, 0, VGA_WIDTH * .75f / f->page.height, 0, 0, 0, 0, 1,
+                                  0, 0, 0, 0, 1};
+        float screen[16];
+        matrix_multiply(clip, aspect, screen);
+        native_layer(NATIVE_ALL, 0, &view, screen_distance, screen);
+    }
+}
+
+/* Take the latest page. Keep the last one for a moment if its panorama
+   is not there yet, or show the page alone if there is none. */
+static void take_frame(Host *h)
+{
+    Shared *s = &h->shared;
+    SDL_LockMutex(s->lock);
+    if (s->fresh) {
+        const Panorama *panorama = panorama_acquire(h->panorama, s->next.scene);
+        if (panorama || !s->next.scene || !s->panorama ||
+            s->next.ns - s->shown.ns > 200 * SDL_NS_PER_MS) {
+            s->shown = s->next;
+            s->panorama = panorama;
+            s->fresh = false;
+            native_upload(&s->shown.page);
+        }
+    }
+    SDL_UnlockMutex(s->lock);
+}
+
+static void forward_events(Host *h)
+{
+    Shared *s = &h->shared;
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (window_key(h, &e))
+            continue;
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_PAUSE) {
+            if (h->vr)
+                vr_recenter(h->vr);
+            continue;
+        }
+        switch (e.type) {
+        case SDL_EVENT_MOUSE_MOTION: {
+            // The window does not show where the pointer is on the page.
+            int width, height;
+            SDL_GetWindowSize(h->window, &width, &height);
+            SDL_FRect box = display_box(width, height);
+            s->mouse_x = SDL_clamp(s->mouse_x + e.motion.xrel, 0, box.w);
+            s->mouse_y = SDL_clamp(s->mouse_y + e.motion.yrel, 0, box.h);
+            e.motion.x = box.x + s->mouse_x;
+            e.motion.y = box.y + s->mouse_y;
+            break;
+        }
+        case SDL_EVENT_QUIT:
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_UP:
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            break;
+        default:
+            continue;
+        }
+        SDL_LockMutex(s->lock);
+        if (s->event_write - s->event_read < SDL_arraysize(s->events))
+            s->events[s->event_write++ % SDL_arraysize(s->events)] = e;
+        else if (e.type == SDL_EVENT_QUIT) // Never lose this one.
+            s->events[(s->event_write - 1) % SDL_arraysize(s->events)] = e;
+        SDL_UnlockMutex(s->lock);
+    }
+}
+
+/* The page as the regular window shows it, without a headset */
+static void draw_flat(Host *h, int width, int height)
+{
+    const Shared *s = &h->shared;
+    SDL_FRect box = display_box(width, height);
+    NativeArea area = {box.x, box.y, box.w, box.h};
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (!s->shown.page.height)
+        return;
+    if (s->panorama) {
+        float camera[16];
+        native_camera(&s->shown.view, camera);
+        glViewport(area.x, area.y, area.width, area.height);
+        native_panorama(s->panorama, camera);
+    }
+    native_overlay(s->panorama ? s->shown.scene : 0, area);
+}
+
+static int run_vr(Host *h)
+{
+    Shared *s = &h->shared;
+    s->lock = SDL_CreateMutex();
+    s->saved = SDL_CreateCondition();
+    SDL_InitSubSystem(SDL_INIT_AUDIO); // Otherwise the other thread does it.
+    if (!clock_virtual)
+        SDL_SetWindowRelativeMouseMode(h->window, true);
+    SDL_Thread *thread = NULL;
+    if (s->lock && s->saved)
+        thread = SDL_CreateThread(emulation_thread, "emulation", h);
+    if (!thread) {
+        fprintf(stderr, "SDL: %s\n", SDL_GetError());
+        return 1;
+    }
+    for (bool finished = false; !finished;) {
+        forward_events(h);
+        take_frame(h);
+        VrResult result = h->vr ? vr_frame(h->vr, draw_eye, h) : VR_IDLE;
+        if (result == VR_LOST) {
+            fprintf(stderr, "Continuing without VR: %s\n", SDL_GetError());
+            vr_destroy(h->vr);
+            h->vr = NULL;
+            result = VR_IDLE;
+        }
+        int width, height;
+        SDL_GetWindowSizeInPixels(h->window, &width, &height);
+        if (result == VR_IDLE)
+            draw_flat(h, width, height);
+        else
+            vr_mirror(h->vr, width, height);
+        SDL_LockMutex(s->lock);
+        if (s->screenshot && (result == VR_FRAME || !h->vr) && !s->fresh) {
+            s->save_failed = !save_window(s->screenshot, width, height);
+            s->screenshot = NULL;
+            SDL_SignalCondition(s->saved);
+        }
+        finished = s->finished;
+        SDL_UnlockMutex(s->lock);
+        GLenum e = glGetError();
+        if (e != GL_NO_ERROR)
+            fprintf(stderr, "OpenGL error 0x%x\n", e);
+        SDL_GL_SwapWindow(h->window);
+        if (result == VR_IDLE)
+            SDL_Delay(10);
+    }
+    int result;
+    SDL_WaitThread(thread, &result);
+    SDL_DestroyCondition(s->saved);
+    SDL_DestroyMutex(s->lock);
+    return result;
+}
+
 static int run(Host *h, const char *dir, const char *saves)
 {
     if (!dos_init(&h->dos, dir, saves)) {
@@ -714,6 +1000,10 @@ static int run(Host *h, const char *dir, const char *saves)
     memcpy(m + 0x7000, env, sizeof env);
     if (!SDL_Init(SDL_INIT_VIDEO) || !open_window(h))
         goto sdl_error;
+    if (h->in_vr && (!h->gl || !(h->vr = vr_create(h->window)))) {
+        fprintf(stderr, "VR: %s\n", SDL_GetError());
+        return 1;
+    }
     scene_init(&h->scene, &h->vga.tag);
     if (h->wide && !(h->panorama = panorama_create())) {
         fprintf(stderr, "Cannot set up the panorama\n");
@@ -746,23 +1036,8 @@ static int run(Host *h, const char *dir, const char *saves)
     h->period = 65536 * SDL_NS_PER_SECOND / 1193182;
     h->next_tick = clock_ns() + h->period;
     h->resume = addr(entry.cs, entry.ip);
-    while (!h->done) {
-        e = uc_emu_start(cpu, h->resume, RAM, 0, 0);
-        if (h->done)
-            return h->result;
-        if (e || (!h->irq && !h->fault))
-            goto error;
-        h->fault = false;
-        enter_irq(h);
-    }
-    return h->result;
+    return h->in_vr ? run_vr(h) : emulate(h);
 error:
-    if (cpu) {
-        uint16_t cs, ip;
-        uc_reg_read(cpu, UC_X86_REG_CS, &cs);
-        uc_reg_read(cpu, UC_X86_REG_IP, &ip);
-        fprintf(stderr, "Stopped at %04x:%04x: ", cs, ip);
-    }
     fprintf(stderr, "Unicorn: %s\n", uc_strerror(e));
     return 1;
 sdl_error:
@@ -783,11 +1058,12 @@ int main(int argc, char **argv)
     const char *replay = NULL, *trace = NULL, *saves = NULL;
     const char *usage =
         "Usage: falcon-sdl3 [--replay FILE] [--snapshot MS PNG] [--screenshot MS PNG] "
-        "[--size WxH]\n                   [--classic] [--saves DIR] [--trace-player FILE] "
-        "[--virtual-clock] "
+        "[--size WxH]\n                   [--vr] [--classic] [--saves DIR] [--trace-player FILE] "
+        "[--virtual-clock]\n                   "
         "[GAME_DIRECTORY]\n"
         "Run Falcon 3.0 Gold from a GOG installation (default: local/Falcon Gold).\n"
         "Use --classic to start with the original 3D graphics. Scroll Lock switches.\n"
+        "Use --vr for an OpenXR headset. Pause recenters the view.\n"
         "Use --look YAW,PITCH to turn the camera in degrees, for testing.\n"
         "Use --saves to keep changes in another directory than falcon-saves in the game.\n"
         "Use --replay to send timed SDL events and --snapshot to save a VGA page.\n"
@@ -820,6 +1096,8 @@ int main(int argc, char **argv)
             clock_virtual = true;
         else if (!strcmp(arg, "--classic"))
             h.classic = true;
+        else if (!strcmp(arg, "--vr"))
+            h.in_vr = h.wide = true;
         else if (!strcmp(arg, "--look") && i < argc) {
             char extra;
             if (sscanf(argv[i++], "%f,%f%c", &h.look[0], &h.look[1], &extra) != 2)
@@ -864,6 +1142,7 @@ int main(int argc, char **argv)
     free(h.mem);
     dos_close(&h.dos);
     sound_destroy(&h.sound);
+    vr_destroy(h.vr);
     if (h.gl) {
         native_quit();
         SDL_GL_DestroyContext(h.gl);

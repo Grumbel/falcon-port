@@ -25,5 +25,6 @@ void panorama_block(PanoramaCapture *p, uc_engine *cpu, const uint8_t *mem, cons
                     uint32_t pc, uint8_t next_id);
 /* Waits for the faces of a completed guest frame and makes them current. */
 void panorama_show(PanoramaCapture *p, uint8_t id);
-/* The current faces, or null. Valid until the next call. Any thread. */
-const Panorama *panorama_acquire(PanoramaCapture *p);
+/* The faces that belong to a scene, or null. A result stays valid until
+   another scene is found. Any one thread. */
+const Panorama *panorama_acquire(PanoramaCapture *p, uint8_t id);

@@ -9,6 +9,7 @@
 #include <string.h>
 
 static Vga vga;
+static VgaPage page;
 static SceneCapture capture;
 
 static unsigned pixel(int x, int y)
@@ -73,13 +74,15 @@ int main(void)
     for (int y = 0; y < 200; ++y)
         for (int p = 0; p < 4; ++p)
             vga.mark[p][y * 80 + 10] = 0;
-    const Scene *found = native_update(&vga, &capture);
+    vga_read(&vga, &page);
+    const Scene *found = scene_find(&capture, native_scene_id(&page));
+    native_upload(&page);
     assert(found == scene);
     NativeArea area = {0, 0, 1280, 800};
     glClearColor(1, 0, 1, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     native_scene(found, area);
-    native_overlay(found, area);
+    native_overlay(found ? found->id : 0, area);
     assert(pixel(100, 30) == 0x0000ff);
     assert(pixel(100, 120) == 0x00ff00);
     assert(pixel(160, 100) == 0xff0000);
@@ -89,10 +92,25 @@ int main(void)
 
     // Marks of a forgotten scene show the original pixels.
     scene->id = 9;
-    found = native_update(&vga, &capture);
+    found = scene_find(&capture, native_scene_id(&page));
     assert(!found);
-    native_overlay(found, area);
+    native_overlay(found ? found->id : 0, area);
     assert(pixel(160, 100) == 0xffffff);
+
+    // In space, the symbols can have another distance than the frame.
+    memset(vga.mark[1], SCENE_HUD, 80 * 40);
+    vga_read(&vga, &page);
+    assert(native_scene_id(&page) == 7);
+    native_upload(&page);
+    float camera[16];
+    native_camera(&scene->views[0], camera);
+    for (int i = 0; i < 2; ++i) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        native_layer(i ? NATIVE_FRAME : NATIVE_HUD, 7, &scene->views[0], i ? 2 : 500, camera);
+        assert(pixel(101, 30) == (i ? 0xff00ff : 0xffffff));
+        assert(pixel(41, 100) == (i ? 0xffffff : 0xff00ff));
+        assert(pixel(102, 30) == 0xff00ff);
+    }
     assert(glGetError() == GL_NO_ERROR);
     native_quit();
     SDL_GL_DestroyContext(gl);

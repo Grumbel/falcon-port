@@ -35,6 +35,7 @@ nix run . -- "/path/to/Falcon Gold"
 - Press Scroll Lock to switch between the native and the original 3D
   graphics. `--classic` starts with the original. Without OpenGL 3.3
   the game falls back to it.
+- `--vr` uses an OpenXR headset, see [below](#virtual-reality).
 - The original settings can leave the game silent. In **System Setup**,
   select **SNDBLASTER** under **Sound and Music**, turn **Music** on
   and select **Done**.
@@ -43,6 +44,25 @@ The host reads the game directory as drive C and the ISO 9660 image
 `game.gld` as drive D. It redirects writes to `falcon-saves/` inside the
 installation, keeping changes separate from the original files. Use
 `--saves DIR` for another location.
+
+## Virtual reality
+
+Start the OpenXR runtime, such as SteamVR or Monado, then run
+
+```sh
+nix run . -- --vr
+```
+
+Look straight ahead and press Pause to recenter the view. The world
+surrounds you at its real scale, with the cockpit in front and the HUD
+focused in the distance. Menus appear on a flat screen, and so does the
+flight while Scroll Lock selects the original graphics. Keyboard and
+mouse work as usual. The window mirrors the left eye. If the runtime
+quits, the game continues in the window.
+
+SteamVR needs X11 or XWayland. Under Wayland, set
+`SDL_VIDEO_DRIVER=x11`. VR has only run on Monado's simulated headset so
+far, not on SteamVR or a real one.
 
 ## Inspect 3D models
 
@@ -169,7 +189,7 @@ Linux. The audio code uses Nuked OPL3 for FM synthesis and SDL streams
 for Sound Blaster samples. FM music has been captured through SDL's
 disk driver. Digitized speech and full campaigns still need testing.
 Joystick input, multiplayer, Roland MIDI and PC speaker emulation are
-unsupported. VR remains future work.
+unsupported. VR still needs testing on a real headset.
 
 ## Get the game files
 

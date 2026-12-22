@@ -117,13 +117,13 @@
             src = ./src;
             strictDeps = true;
             nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [ pkgs.sdl3 pkgs.libepoxy unicorn ];
+            buildInputs = [ pkgs.sdl3 pkgs.libepoxy pkgs.openxr-loader pkgs.libx11 unicorn ];
             buildPhase = ''
               runHook preBuild
-              "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 epoxy unicorn) \
+              "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 epoxy openxr x11 unicorn) \
                 -I${opl3} -o falcon-sdl3 ${opl3}/opl3.c \
-                main.c cpu.c native.c panorama.c scene.c glutil.c clock.c replay.c player_trace.c dos.c ems.c mz.c vga.c sound.c \
-                $(pkg-config --libs sdl3 epoxy unicorn) -lm
+                main.c cpu.c native.c panorama.c vr.c scene.c glutil.c clock.c replay.c player_trace.c dos.c ems.c mz.c vga.c sound.c \
+                $(pkg-config --libs sdl3 epoxy openxr x11 unicorn) -lm
               runHook postBuild
             '';
             installPhase = ''

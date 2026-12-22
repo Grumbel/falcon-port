@@ -121,7 +121,7 @@ bool model_open(Model *m, const ModelArchive *a, unsigned index)
         unsigned poses = pose_count(m, type, addr);
         if (!poses || poses > 64)
             return false;
-        m->levels[m->count++] = (ModelLevel){distance, type, addr, poses};
+        m->levels[m->count++] = (ModelLevel){distance, type, addr, poses, j, mode};
         if (distance == 0xffff)
             break;
         if (addr >= j + 8 && addr < limit)
@@ -177,6 +177,10 @@ static bool part(ModelMesh *mesh, const Model *m, unsigned addr, unsigned type, 
     if (!p || (type != 0 && type != 4 && type != 8 && type != 0x1c))
         return false;
     unsigned n = word(p), base = mesh->point_count, list = word(p + 4);
+    if (!base) {
+        mesh->descriptor = addr;
+        mesh->directional = type == 0;
+    }
     unsigned vertices = word(p + 2);
     ModelPoint origin = {0};
     if (component) {
@@ -208,8 +212,9 @@ static bool part(ModelMesh *mesh, const Model *m, unsigned addr, unsigned type, 
             return false;
         if (word(item) == 0xffff)
             return true;
-        if (!group(mesh, m, word(item), base, n))
+        if (mesh->group_count == COUNT(mesh->groups) || !group(mesh, m, word(item), base, n))
             return false;
+        mesh->groups[mesh->group_count++] = word(item);
         list += 2;
     }
 }
@@ -220,7 +225,7 @@ bool model_decode(ModelMesh *mesh, const Model *m, unsigned level, unsigned pose
         return false;
     const ModelLevel *lod = &m->levels[level];
     unsigned addr = lod->offset, type = lod->type;
-    mesh->point_count = mesh->primitive_count = 0;
+    mesh->point_count = mesh->primitive_count = mesh->group_count = 0;
     if (type == 0x0c) {
         // Hull, turret and gun in their rest positions.
         const uint8_t *parts = span(m, addr, 3 * 14);

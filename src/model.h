@@ -13,7 +13,7 @@ typedef struct {
 } ModelArchive;
 
 typedef struct {
-    unsigned distance, type, offset, poses;
+    unsigned distance, type, offset, poses, row, mode;
 } ModelLevel;
 
 /* Borrows the archive bytes. Offsets are relative to data, including for
@@ -38,6 +38,9 @@ typedef struct {
 
 typedef struct {
     unsigned point_count, primitive_count;
+    unsigned descriptor, group_count;
+    bool directional; // First part starts with four view helpers.
+    uint16_t groups[512];
     ModelPoint points[512];
     ModelPrimitive primitives[512];
 } ModelMesh;

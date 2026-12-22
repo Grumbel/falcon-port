@@ -29,12 +29,22 @@
             __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
           } ''
             "$CC" -std=c17 -Wall -Wextra -UNDEBUG -I${./src} \
-              ${./src/model.c} ${./tests/model.c} -o test-model
+              ${./src/model.c} ${./src/model_view.c} ${./tests/model.c} -o test-model
             ./test-model
             falcon-viewer --list .
+            falcon-viewer --player-trace player.trace --list .
+            for change in 's/0051/0052/' 's/004f/005f/' 's/0001 0017/0009 0017/' 's/005f$//'; do
+              sed "$change" player.trace > bad.trace
+              if falcon-viewer --player-trace bad.trace --list .; then
+                echo "Accepted mismatched trace"
+                exit 1
+              fi
+            done
             for api in "" --gles2; do
               falcon-viewer $api --hide-ui --palette --snapshot frame.png .
               test "$(magick frame.png -format '%wx%h %[hex:p{576,384}]' info:)" = '1152x768 FF0000FF'
+              falcon-viewer $api --player-trace player.trace --hide-ui --palette --snapshot trace.png .
+              test "$(magick trace.png -format '%[hex:p{576,384}]' info:)" = 'FF0000FF'
             done
             touch "$out"
           '';
@@ -66,7 +76,7 @@
               runHook preBuild
               "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 epoxy freetype2) \
                 -DVIEWER_FONT='"${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf"' \
-                -o falcon-viewer model.c viewer/main.c viewer/render.c \
+                -o falcon-viewer model.c model_view.c viewer/main.c viewer/render.c viewer/trace.c \
                 $(pkg-config --libs sdl3 epoxy freetype2) -lm
               runHook postBuild
             '';
@@ -87,7 +97,7 @@
               runHook preBuild
               "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn) \
                 -I${opl3} -o falcon-sdl3 ${opl3}/opl3.c \
-                main.c replay.c dos.c ems.c mz.c vga.c sound.c \
+                main.c replay.c player_trace.c dos.c ems.c mz.c vga.c sound.c \
                 $(pkg-config --libs sdl3 unicorn)
               runHook postBuild
             '';

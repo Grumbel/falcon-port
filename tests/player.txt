@@ -1,0 +1,26 @@
+# Skip the intro. Times restart at each successful DOS file open.
+after-open INTRO2
+1200 down Escape
+1240 up Escape
+after-open BITLE
+1200 down Escape
+1240 up Escape
+after-open OFTSTMP
+800 down Escape
+840 up Escape
+# Select Instant Action in the command center.
+after-open PEOPLE.DAT
+4200 move 286 20
+4800 move 293 25
+5100 down mouse1
+5300 up mouse1
+# Chase, lower the gear, bank and switch to satellite view.
+after-open ARMSDATA/ARMSTABL.DAT
+3000 down 0
+3100 up 0
+4700 down G
+4850 up G
+5700 down Right
+6750 up Right
+8400 down 1
+8500 up 1

@@ -275,6 +275,33 @@ void view_fit(View *v, const Model *m, unsigned level)
 
 static void project(const View *v, int w, int h)
 {
+    if (v->camera) {
+        // The DOS camera looks along +Z, with positive Y down. Fit the
+        // original viewport without stretching or rounding to VGA pixels.
+        const ModelCamera *c = v->camera;
+        float height = c->bottom - c->top + 1;
+        float scale = fminf(w / (2.f * c->cx), h / height) * v->zoom;
+        float sx = 2 * scale / w, sy = 2 * scale / h;
+        float near = 2, far = 32768;
+        float matrix[] = {c->focal * sx,
+                          0,
+                          0,
+                          0,
+                          0,
+                          -c->focal * sy,
+                          0,
+                          0,
+                          2 * v->pan_x / w,
+                          (height / 2 + c->top - c->cy) * sy - 2 * v->pan_y / h,
+                          (far + near) / (far - near),
+                          1,
+                          0,
+                          0,
+                          -2 * near * far / (far - near),
+                          0};
+        glUniformMatrix4fv(transform, 1, GL_FALSE, matrix);
+        return;
+    }
     ModelPoint center = v->center;
     float span = v->span;
     float scale = .93f * fminf(w, h) * v->zoom / span;

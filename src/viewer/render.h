@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 #pragma once
 
-#include "../model.h"
+#include "../model_view.h"
 
 enum { SIDEBAR = 202, TOP = 76, FOOT = 56, ROW = 26 };
 enum Style { LIT, PALETTE, EDGES, WIRE, STYLE_COUNT };
@@ -12,6 +12,7 @@ typedef struct {
     enum Style style;
     bool hide_ui;
     unsigned highlight; // one-based draw index, zero disables
+    const ModelCamera *camera;
     ModelPoint center;
     float span;
 } View;

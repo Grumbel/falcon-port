@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
-#include "model.h"
+#include "model_view.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -18,8 +18,43 @@ static void put(uint8_t *p, unsigned value)
     p[1] = value >> 8;
 }
 
+static void test_camera(void)
+{
+    Model m = {.count = 3,
+               .levels = {{.distance = 120, .mode = 0x1000}, {.distance = 240}, {.distance = 780}}};
+    assert(model_level(&m, 120, 1) == 0);
+    assert(model_level(&m, 121, 1) == 1);
+    assert(model_level(&m, 0, 2) == 1);
+    assert(model_level(&m, 780, 0) == 2);
+    assert(model_level(&m, 781, 0) == m.count);
+
+    ModelCamera c = {.basis = {{16384, 0, 0}, {0, 16384, 0}, {0, 0, 16384}},
+                     .focal = 318,
+                     .cx = 160,
+                     .cy = 85,
+                     .bottom = 169};
+    ModelPoint helpers[] = {{0, 0, 122}, {-200, 0, 0}, {0, 0, 200}, {0, 200, 0}};
+    for (unsigned i = 0; i < 8; ++i) {
+        c.translation[0] = (i & 1) ? 1 : 0;
+        c.translation[1] = (i & 4) ? -1 : 0;
+        c.translation[2] = (i & 2) ? -62 : -61;
+        assert(model_octant(&c, helpers) == i);
+    }
+    c.translation[0] = c.translation[1] = 0;
+    c.translation[2] = 200;
+    ModelProjection p = model_project(&c, (ModelPoint){-3, 3, 0}, false);
+    assert(p.xyz[0] == -2 && p.xyz[1] == 1 && p.xyz[2] == 200);
+    assert(!p.clip && p.x == 157 && p.y == 86);
+    assert(model_project(&c, (ModelPoint){0, 0, -398}, false).clip == 1);
+    assert(model_project(&c, (ModelPoint){-202, 202, 0}, false).clip == 18);
+    assert(model_project(&c, (ModelPoint){202, -202, 0}, false).clip == 12);
+    assert(model_project(&c, (ModelPoint){0, -200, 0}, false).clip == 32);
+    assert(model_project(&c, (ModelPoint){0, 200, 0}, false).clip == 64);
+}
+
 int main(void)
 {
+    test_camera();
     // One unaligned map record with a two-pose triangle and a line strip.
     // The last octant selects only the line.
     enum {
@@ -99,6 +134,20 @@ int main(void)
     put(bytes + 4, 0);
     assert(model_archive(&a, bytes, sizeof(bytes), true) && a.count == 2);
     assert(model_open(&m, &a, 1) && model_decode(&mesh, &m, 0, 0, 0));
+    // A single-list mesh seen through a half-scale camera from Z = 200.
+    put(d + 5, desc);
+    put(d + 7, 4);
+    put(d + desc + 4, list);
+    save("FALCOBJ.BIN", bytes, sizeof(bytes));
+    const uint8_t trace[] =
+        "F3D1 0032 0000 0000 0001 0017 0000 013e 00a0 0064 0000 00c7"
+        " 4000 0000 0000 0000 0000 4000 0000 4000 0000 0000 0000 00c8 0003"
+        " ffceffce00c8000000510015 0032ffce00c8000000ef0015 0000003200c8000000a000b3"
+        " 0002 004f 005f\n";
+    save("player.trace", trace, sizeof(trace) - 1);
+    put(d + desc + 4, views);
+    put(d + 5, anim);
+
     // A landing gear wrapper has the detailed descriptor at +4 and the
     // vertex patch count at +6. The pointer table ends at the descriptor.
     put(d + 7, 0x18);

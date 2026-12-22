@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
 #include "render.h"
+#include "trace.h"
 
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -8,12 +9,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char *files[] = {"OBJECTS",     "SOBJECTS",    "FALCOBJ.BIN", "FSXOBJ.BIN",
-                              "HORNOBJ.BIN", "HORNYBJ.BIN", "FULCOBJ.BIN", "JFULCOBJ.BIN",
-                              "MAPOBJ",      "MANOBJ",      "MAJOBJ",      "MABOBJ"};
+enum { PLAYER = 2 };
+static const char *files[] = {"OBJECTS",     "SOBJECTS",     [PLAYER] = "FALCOBJ.BIN",
+                              "FSXOBJ.BIN",  "HORNOBJ.BIN",  "HORNYBJ.BIN",
+                              "FULCOBJ.BIN", "JFULCOBJ.BIN", "MAPOBJ",
+                              "MANOBJ",      "MAJOBJ",       "MABOBJ"};
 
 typedef struct {
-    const char *dir, *snapshot;
+    const char *dir, *snapshot, *trace;
+    PlayerDraw *draws;
+    unsigned draw_count, draw_index;
     unsigned file, index, level, pose;
     bool es, list;
     ModelArchive archive;
@@ -108,10 +113,27 @@ static void reset(View *v)
     v->pan_x = v->pan_y = 0;
 }
 
+static void select_draw(Viewer *v, unsigned index)
+{
+    v->draw_index = index;
+    const PlayerDraw *d = &v->draws[index];
+    v->level = d->level;
+    v->pose = d->pose;
+    v->view.camera = &d->camera;
+    v->view.highlight = 0;
+}
+
+static unsigned octant(const Viewer *v)
+{
+    return v->view.camera ? v->draws[v->draw_index].octant : view_octant(&v->view);
+}
+
 static int first_row(const Viewer *v)
 {
     int rows = (v->view.height - TOP - FOOT) / ROW;
-    return SDL_clamp((int)v->index - rows / 2, 0, SDL_max(0, (int)v->archive.count - rows));
+    int selected = v->trace ? v->draw_index : v->index;
+    int count = v->trace ? v->draw_count : v->archive.count;
+    return SDL_clamp(selected - rows / 2, 0, SDL_max(0, count - rows));
 }
 
 static void overlay(const Viewer *v, const char *message)
@@ -127,14 +149,24 @@ static void overlay(const Viewer *v, const char *message)
     rect(0, TOP - 1, w, 1, 0x344351);
     rect(0, h - FOOT, w, 1, 0x344351);
     label(16, 14, amber, "%s", files[v->file]);
-    label(16, 40, muted, "TAB   Archive %u/%zu", v->file + 1, SDL_arraysize(files));
+    if (v->trace)
+        label(16, 40, cyan, "DRAW %u / %u", v->draw_index, v->draw_count - 1);
+    else
+        label(16, 40, muted, "TAB   Archive %u/%zu", v->file + 1, SDL_arraysize(files));
     int first = first_row(v);
-    for (int y = TOP, i = first; y + ROW <= h - FOOT && i < (int)v->archive.count; y += ROW, ++i) {
+    int count = v->trace ? v->draw_count : v->archive.count;
+    for (int y = TOP, i = first; y + ROW <= h - FOOT && i < count; y += ROW, ++i) {
         Model m;
-        bool active = (unsigned)i == v->index;
+        bool active = (unsigned)i == (v->trace ? v->draw_index : v->index);
         if (active) {
             rect(0, y, SIDEBAR - 1, ROW, 0x3c3225);
             rect(0, y, 3, ROW, amber);
+        }
+        if (v->trace) {
+            const PlayerDraw *d = &v->draws[i];
+            label(16, y + 3, active ? amber : text, "%5d  L%u  P%u  V%u", i, d->level, d->pose,
+                  d->octant);
+            continue;
         }
         bool valid = model_open(&m, &v->archive, i);
         label(16, y + 3, active ? amber : muted, "%03d", i);
@@ -150,19 +182,31 @@ static void overlay(const Viewer *v, const char *message)
         label(x + 144, 14, cyan, "LOD %u", v->level);
         if (l->poses > 1)
             label(x + 225, 14, cyan, "POSE %u", v->pose);
-        if (l->distance != 65535)
+        if (v->trace)
+            label(x + 315, 14, muted, "RANGE %u", v->draws[v->draw_index].range);
+        else if (l->distance != 65535)
             label(x + 315, 14, muted, "RANGE %u", l->distance);
-        label(x, 40, muted, "@%04X  TYPE %02X  VIEW %u", l->offset, l->type, view_octant(view));
+        label(x, 40, muted, "@%04X  TYPE %02X  VIEW %u", v->trace ? v->mesh.descriptor : l->offset,
+              l->type, octant(v));
         if (!message)
             label(x + 244, 40, muted, "%u vertices   %u primitives", v->mesh.point_count,
                   v->mesh.primitive_count);
     }
     label(w - 164, 14, amber, "%7s   %s", styles[view->style], v->es ? "GLES 2" : "GL 3.3");
-    label(16, h - FOOT + 6, text,
-          "Up/Down  Model    Left/Right  LOD    Space  Pose    W  Style    ,/.  Inspect    H  Hide "
-          "UI");
-    label(16, h - FOOT + 28, muted,
-          "Drag  Orbit       Right drag  Pan    Wheel  Zoom    R  Reset    1/2/3  Front/Side/Top");
+    if (v->trace) {
+        label(16, h - FOOT + 6, text,
+              "Left/Right  Draw    PgUp/PgDn  Step 10    W  Style    ,/.  Inspect    H  Hide UI");
+        label(16, h - FOOT + 28, muted,
+              "Right drag  Pan    Wheel  Zoom    R  Reset    Verified DOS player trace");
+    } else {
+        label(16, h - FOOT + 6, text,
+              "Up/Down  Model    Left/Right  LOD    Space  Pose    W  Style    ,/.  Inspect    H  "
+              "Hide "
+              "UI");
+        label(16, h - FOOT + 28, muted,
+              "Drag  Orbit       Right drag  Pan    Wheel  Zoom    R  Reset    1/2/3  "
+              "Front/Side/Top");
+    }
     if (message)
         label(x, TOP + 24, amber, "%s", message);
     else if (view->highlight) {
@@ -178,7 +222,7 @@ static bool draw(Viewer *v)
     const char *message = NULL;
     if (!v->model.count)
         message = "No mesh in this record";
-    else if (!model_decode(&v->mesh, &v->model, v->level, v->pose, view_octant(&v->view)))
+    else if (!model_decode(&v->mesh, &v->model, v->level, v->pose, octant(v)))
         message = "Invalid mesh data for this level";
     else if (!v->mesh.primitive_count)
         message = "Empty draw list";
@@ -186,6 +230,13 @@ static bool draw(Viewer *v)
         return SDL_SetError("%s #%u LOD %u: %s", files[v->file], v->index, v->level, message);
     if (message || v->view.highlight > v->mesh.primitive_count)
         v->view.highlight = 0;
+    if (!message && v->view.camera) {
+        for (unsigned i = 0; i < v->mesh.point_count; ++i) {
+            ModelProjection p =
+                model_project(v->view.camera, v->mesh.points[i], v->mesh.directional && i < 4);
+            v->mesh.points[i] = (ModelPoint){p.xyz[0], p.xyz[1], p.xyz[2]};
+        }
+    }
     render_begin(&v->view);
     if (!message)
         render_mesh(&v->view, &v->mesh, v->palette);
@@ -198,6 +249,29 @@ static bool key(Viewer *v, SDL_Keycode code)
 {
     View *view = &v->view;
     unsigned count = v->archive.count;
+    if (v->trace) {
+        switch (code) {
+        case SDLK_LEFT:
+        case SDLK_PAGEUP: {
+            unsigned step = code == SDLK_LEFT ? 1 : 10;
+            select_draw(v, v->draw_index > step ? v->draw_index - step : 0);
+            return true;
+        }
+        case SDLK_RIGHT:
+        case SDLK_PAGEDOWN:
+            select_draw(v,
+                        SDL_min(v->draw_index + (code == SDLK_RIGHT ? 1 : 10), v->draw_count - 1));
+            return true;
+        case SDLK_COMMA:
+        case SDLK_PERIOD:
+        case SDLK_H:
+        case SDLK_W:
+        case SDLK_R:
+            break;
+        default:
+            return true;
+        }
+    }
     switch (code) {
     case SDLK_TAB:
         v->file = (v->file + 1) % SDL_arraysize(files);
@@ -270,12 +344,15 @@ static bool run(Viewer *v, SDL_Window *window)
                 e.button.x * density < SIDEBAR && e.button.y * density >= TOP) {
                 int row = (e.button.y * density - TOP) / ROW;
                 unsigned i = first_row(v) + row;
-                if (row < (view->height - TOP - FOOT) / ROW && i < v->archive.count &&
-                    !select_model(v, i, 0, 0))
-                    return false;
+                if (row < (view->height - TOP - FOOT) / ROW) {
+                    if (v->trace && i < v->draw_count)
+                        select_draw(v, i);
+                    else if (!v->trace && i < v->archive.count && !select_model(v, i, 0, 0))
+                        return false;
+                }
             }
             if (e.type == SDL_EVENT_MOUSE_MOTION) {
-                if (e.motion.state & SDL_BUTTON_LMASK) {
+                if (!v->trace && (e.motion.state & SDL_BUTTON_LMASK)) {
                     view->yaw -= e.motion.xrel * .01f;
                     view->pitch =
                         SDL_clamp(view->pitch + e.motion.yrel * .01f, -1.57079633f, 1.57079633f);
@@ -300,10 +377,19 @@ static bool start(Viewer *v)
 {
     if (!open_archive(v))
         return false;
-    if (v->list)
+    if (v->list && !v->trace)
         return list_models(v);
     if (!select_model(v, v->index, v->level, v->pose))
         return false;
+    if (v->trace) {
+        if (!trace_load(v->trace, &v->model, &v->draws, &v->draw_count, v->list))
+            return SDL_SetError("Cannot verify player trace %s", v->trace);
+        if (v->list)
+            return true;
+        if (v->draw_index >= v->draw_count)
+            return SDL_SetError("Draw %u out of range", v->draw_index);
+        select_draw(v, v->draw_index);
+    }
     size_t n;
     uint8_t *graph = load(v, "VGRAPH", &n);
     if (!graph)
@@ -350,31 +436,43 @@ int main(int argc, char **argv)
         "  --archive NAME     OBJECTS (default), SOBJECTS, MAPOBJ or aircraft bundle\n"
         "  --model N --lod N --pose N    Select zero-based indices\n"
         "  --list             List and validate all poses and views without a display\n"
+        "  --player-trace FILE [--draw N]   Verify and inspect captured F-16 draws\n"
         "  --gles2            Request GLES 2.0 instead of desktop OpenGL 3.3\n"
         "  --wire --palette --hide-ui    Display options\n"
         "  --snapshot PNG     Render once and exit\n";
+    bool selection = false, draw_set = false;
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
         if (!strcmp(arg, "--archive") && i + 1 < argc) {
+            selection = true;
             const char *name = argv[++i];
             for (v.file = 0; v.file < SDL_arraysize(files); ++v.file)
                 if (!strcmp(files[v.file], name))
                     break;
             if (v.file == SDL_arraysize(files))
                 goto usage_error;
-        } else if ((!strcmp(arg, "--model") || !strcmp(arg, "--lod") || !strcmp(arg, "--pose")) &&
+        } else if ((!strcmp(arg, "--model") || !strcmp(arg, "--lod") || !strcmp(arg, "--pose") ||
+                    !strcmp(arg, "--draw")) &&
                    i + 1 < argc) {
             char *end;
             unsigned long n = strtoul(argv[++i], &end, 10);
             if (*end || end == argv[i] || n > 65535)
                 goto usage_error;
+            if (!strcmp(arg, "--draw")) {
+                draw_set = true;
+                v.draw_index = n;
+                continue;
+            }
+            selection = true;
             if (!strcmp(arg, "--model"))
                 v.index = n;
             else if (!strcmp(arg, "--lod"))
                 v.level = n;
             else
                 v.pose = n;
-        } else if (!strcmp(arg, "--snapshot") && i + 1 < argc)
+        } else if (!strcmp(arg, "--player-trace") && i + 1 < argc)
+            v.trace = argv[++i];
+        else if (!strcmp(arg, "--snapshot") && i + 1 < argc)
             v.snapshot = argv[++i];
         else if (!strcmp(arg, "--list"))
             v.list = true;
@@ -394,11 +492,14 @@ int main(int argc, char **argv)
         else
             goto usage_error;
     }
-    if (v.list && v.snapshot)
+    if ((v.list && v.snapshot) || (v.trace && selection) || (draw_set && (!v.trace || v.list)))
         goto usage_error;
+    if (v.trace)
+        v.file = PLAYER;
     bool success = start(&v);
     if (!success)
         fprintf(stderr, "%s\n", SDL_GetError());
+    free(v.draws);
     SDL_free((void *)v.archive.data);
     SDL_Quit();
     return success ? 0 : 1;

@@ -51,8 +51,9 @@ Modes `0x8000` and `0x4000` end mesh selection. Other rows contain
 a payload offset and a type, for eight bytes total. A threshold of
 `0xffff` includes the current row and ends the table. Some rows share
 a descriptor. The viewer shows the raw thresholds and lets the user
-select rows directly. Distance units and runtime mode bits are open
-questions.
+select rows directly. The trace uses the effective comparison range
+after the guest applies its zoom adjustment. The physical units of
+that value are still unknown.
 
 | Type | Interpretation used by the viewer |
 | --- | --- |
@@ -71,10 +72,10 @@ toward the nose. Some vertices are unused in a given view. The camera
 fits the union of referenced points across all poses and directions.
 
 For type `00` the display list offset points to eight *offsets*. The
-viewer infers a direction index from the camera position in object
-space. Bit 0 selects negative X, bit 1 positive Z and bit 2 positive Y.
-This matches the change in far-to-near order of the F16 faces. The
-exact switching conditions in the executable remain unverified.
+free camera estimates an octant from its direction in object space.
+Bit 0 selects negative X, bit 1 positive Z and bit 2 positive Y.
+Player trace playback uses the actual helper points and the fixed-point
+test described below.
 
 ## Display lists
 
@@ -95,8 +96,8 @@ The low byte of the color word indexes 256 VGA RGB triples at
 `VGRAPH + 0x4f3`. The blue-green aircraft ramp at indices 138–158
 matches the VGA DAC captured in Instant Action. Other entries change at
 runtime. Palette mode expands each channel from 0–63 to 0–255. Lit mode
-adds two-sided lighting for inspection. The viewer uses orthographic
-projection and a depth buffer. Original culling, shading, high color
+adds two-sided lighting for inspection. The free camera uses orthographic
+projection. Both modes use a depth buffer. Original culling, shading, high color
 bytes and special effects still need investigation.
 
 ## Components and poses
@@ -133,7 +134,58 @@ payload. Only ten fit before the list at `@0069`. The decoder rejects
 that level and reports a validation failure for the archive. Level 1
 remains viewable.
 
-The next useful comparison with the DOS renderer is to trace the
-selected header, range row, octant and group addresses for a single
-aircraft. Matching those to the viewer should isolate selection and
-animation differences before comparing projected pixels.
+## DOS player trace
+
+The read-only recorder in [player_trace.c](../src/player_trace.c)
+uses Unicorn block boundaries in the GOG `FALCONCD.EXE` with the
+host's standard load address. Code offsets below are in segment
+`177c`, workspace offsets in segment `731e`. This is specific to the
+F-16 in slot zero, whose far pointer is at workspace `3052`. The
+payload segment is allocated at runtime. The header offset is `00ca`.
+
+| Code | Observation |
+| --- | --- |
+| `1d6e–1de8` | DS:DI points to the object instance. +22h is the slot and +24h contains flags. The effective range in AX selects the first unsigned threshold greater than or equal to it. When the signed detail word at CS:5dd9 exceeds one, the loop first skips leading rows marked 1000h. ES:SI points to the selected row at 1de8. |
+| `1ed7` | The type is a byte displacement in the far call table at CS:6d66. Type 18h dispatches gear using the F-16 instance word at +2ah. |
+| `900e`, `90b4` | ES:SI points at a directional or single-list descriptor respectively. The guest saves the segment at CS:0052 and offset at CS:0056. |
+| `8e43`, `5211` | The combined object-to-camera matrix occupies nine signed words at workspace 3850. Each consecutive triple is one transformed basis axis. Three translation words follow at 3862. |
+| `8fd5`, `906a–90a7` | Directional meshes start with a pivot and three vectors. Rotate all four and add translation only to the pivot when testing directions. A negative dot product of the translated pivot with vector 1, 2 or 3 sets bit 0, 1 or 2. Zero clears the bit. The code stores the octant in an instruction operand at CS:9099. |
+| `95e1–978f` | The guest transforms and projects the remaining points into 16-byte slots at workspace 441e. Single-list meshes start with point zero. |
+| `90fe`, `90fb` | AX holds the next group offset at 90fe. SI is the list cursor after that word. The terminator at 90fb completes a draw. An interrupt may resume the same block with the same cursor. |
+
+[model_view.c](../src/model_view.c) reproduces the signed Q15 matrix
+products. Accumulate a 32-bit dot product, double it and take the
+high word. Overflow saturates to ±32767. The translation is added
+after rotation. The four helper slots hold rotation results alone.
+
+Ordinary slots have camera XYZ at +0, clip bits at +6 and projected XY
+at +8. Z below 2 sets bit 0. Otherwise X and Y are compared to ±floor(Z/2)
+for bits 1–4. Only points passing these tests receive screen coordinates.
+The guest adds the screen center to each component times the focal
+length divided by Z, truncating toward zero. Vertical viewport tests
+set bits 5 and 6. Chase view here used a focal length of 318, center
+(160, 85) and rows 0–169.
+
+### Comparing the results
+
+`--trace-player` writes one `F3D1` line per completed mesh list. Each
+number is a four-digit hexadecimal word. The fields in order are
+
+1. Effective range, detail word, gear position, selected row offset,
+   mesh descriptor offset and octant (zero for a single list).
+2. Focal length, center X and Y, first and last viewport rows, nine
+   matrix coefficients and three translation components.
+3. Point count followed by one packed tuple per point. Each contains
+   XYZ, followed for ordinary points by the clip word and, when the
+   low five bits are clear, screen XY.
+4. Group count and the ordered offsets actually visited.
+
+The viewer checks each draw against the installed bundle before
+displaying it. It reports the first mismatch. A row is one invocation
+of the mesh renderer, which can include a preview during loading.
+The GL view uses the recovered camera-space coordinates and perspective
+with subpixel precision. It keeps viewer lighting and depth testing.
+The comparison covers selection, transformed coordinates, clip bits,
+integer projection and group traversal. Matrix construction from world
+state, polygon clipping, face rejection, palette remapping and final
+pixel coverage remain outside the check.

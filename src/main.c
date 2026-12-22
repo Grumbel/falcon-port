@@ -6,6 +6,7 @@
 #include "vga.h"
 #include "sound.h"
 #include "keyboard.h"
+#include "player_trace.h"
 #include <SDL3/SDL.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,7 @@ typedef struct {
     Ems ems;
     Sound sound;
     Replay replay;
+    PlayerTrace player;
     uint64_t start_ms;
     SDL_Window *window;
     SDL_Renderer *renderer;
@@ -397,6 +399,8 @@ static void block(uc_engine *cpu, uint64_t pc, uint32_t size, void *user)
 {
     Host *h = user;
     (void)size;
+    if (h->player.file)
+        player_trace_block(&h->player, cpu, h->mem, pc);
     if (++h->blocks % 2048)
         return;
     uint64_t now = SDL_GetTicksNS();
@@ -625,11 +629,13 @@ int main(int argc, char **argv)
     h.sound.pit_rate = 11025;
     h.sound.rate = 11025;
     h.sound.block_samples = 1;
-    const char *replay = NULL;
+    const char *replay = NULL, *trace = NULL;
     const char *usage =
-        "Usage: falcon-sdl3 [--replay FILE] [--snapshot MS PNG] [GAME_DIRECTORY]\n"
+        "Usage: falcon-sdl3 [--replay FILE] [--snapshot MS PNG] [--trace-player FILE] "
+        "[GAME_DIRECTORY]\n"
         "Run Falcon 3.0 Gold from a GOG installation (default: local/Falcon Gold).\n"
-        "Use --replay to send timed SDL events and --snapshot to save a frame and exit.\n";
+        "Use --replay to send timed SDL events and --snapshot to save a frame and exit.\n"
+        "Use --trace-player to record F-16 draws in a new file for falcon-viewer.\n";
     int i = 1;
     while (i < argc && argv[i][0] == '-') {
         const char *arg = argv[i++];
@@ -647,6 +653,8 @@ int main(int argc, char **argv)
             h.snapshot = argv[i++];
         } else if (!strcmp(arg, "--replay") && i < argc)
             replay = argv[i++];
+        else if (!strcmp(arg, "--trace-player") && i < argc)
+            trace = argv[i++];
         else
             goto invalid;
     }
@@ -656,9 +664,23 @@ int main(int argc, char **argv)
         perror(replay);
         return 1;
     }
+    if (trace && !(h.player.file = fopen(trace, "wx"))) {
+        perror(trace);
+        if (h.replay.file)
+            fclose(h.replay.file);
+        return 1;
+    }
     int result = run(&h, i < argc ? argv[i] : "local/Falcon Gold");
     if (h.replay.file)
         fclose(h.replay.file);
+    if (h.player.file) {
+        bool failed = ferror(h.player.file);
+        if (fclose(h.player.file) || failed) {
+            fprintf(stderr, "Cannot write player trace %s\n", trace);
+            result = 1;
+        } else
+            fprintf(stderr, "Captured %u F-16 draws in %s\n", h.player.draws, trace);
+    }
     if (h.cpu)
         uc_close(h.cpu);
     ems_close(&h.ems);

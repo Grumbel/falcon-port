@@ -75,7 +75,7 @@ typedef struct {
     uint64_t next_frame, next_tick, period;
     bool pit_high;
     uint8_t pit_low;
-    uint32_t blocks, resume;
+    uint32_t blocks, stride, resume; // Blocks run, and between two looks at the clock
     unsigned irq;
     bool done;
     int result;
@@ -368,6 +368,8 @@ static void out_port(uc_engine *cpu, uint32_t port, int size, uint32_t value, vo
                 h->sound.pit_rate = 1193182 / div;
             h->period = (div ? div : 65536) * SDL_NS_PER_SECOND / 1193182;
             h->next_tick = clock_ns() + h->period;
+            // Speech and effects take an interrupt for each sample.
+            h->stride = h->period < SDL_NS_PER_MS ? 128 : 2048;
         } else
             h->pit_low = value;
         h->pit_high = !h->pit_high;
@@ -721,7 +723,7 @@ static void block(uc_engine *cpu, uint64_t pc, uint32_t size, void *user)
     Host *h = user;
     (void)size;
     clock_step();
-    if (++h->blocks % 2048 == 0) {
+    if (++h->blocks % h->stride == 0) {
         poll(h, cpu, pc);
         if (h->done || h->irq)
             return; // The guest has yet to run this block.
@@ -1093,6 +1095,7 @@ static int run(Host *h, const char *dir, const char *saves)
         return 1;
     h->replay.epoch = h->start_ms = clock_ms();
     h->period = 65536 * SDL_NS_PER_SECOND / 1193182;
+    h->stride = 2048;
     h->next_tick = clock_ns() + h->period;
     h->resume = addr(entry.cs, entry.ip);
     return h->in_vr ? run_vr(h) : emulate(h);

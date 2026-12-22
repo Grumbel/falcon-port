@@ -222,7 +222,8 @@ interrupts, file access and input events.
 The intro, command center and Instant Action have been tested on x86-64
 Linux. The audio code uses Nuked OPL3 for FM synthesis and SDL streams
 for Sound Blaster samples. FM music has been captured through SDL's
-disk driver. Digitized speech and full campaigns still need testing.
+disk driver. Digitized effects in flight reach the audio stream at their
+full rate of 5120 samples per second. Full campaigns still need testing.
 Multiplayer, Roland MIDI and PC speaker emulation are unsupported. VR
 still needs testing on a real headset.
 

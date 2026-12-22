@@ -82,6 +82,16 @@
             ./test-joystick
             touch "$out"
           '';
+          sound = pkgs.runCommandCC "falcon-sound-test" {
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            inherit (packages.falcon-sdl3) buildInputs;
+          } ''
+            "$CC" -std=c17 -Wall -Wextra -UNDEBUG $(pkg-config --cflags sdl3 unicorn) -I${./src} -I${opl3} \
+              ${./tests/sound.c} ${./src}/{sound,clock}.c ${opl3}/opl3.c \
+              $(pkg-config --libs sdl3 unicorn) -lm -o test-sound
+            SDL_AUDIO_DRIVER=dummy ./test-sound
+            touch "$out"
+          '';
           host = pkgs.runCommand "falcon-host-test" {
             nativeBuildInputs = [ packages.falcon-sdl3 pkgs.cdrkit pkgs.nasm pkgs.imagemagick ];
           } ''

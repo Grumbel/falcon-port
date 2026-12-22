@@ -39,6 +39,46 @@ The host reads the game directory as drive C and the ISO 9660 image
 `game.gld` as drive D. It redirects writes to `falcon-saves/` inside the
 installation, keeping changes separate from the original files.
 
+## Inspect 3D models
+
+The standalone viewer reads the installed game files directly. Start
+with the F-14 in `OBJECTS`, inspect the player F-16, or try the M60
+with a GLES 2.0 context. The default is OpenGL 3.3 core.
+
+```sh
+nix run .#viewer
+nix run .#viewer -- --archive FALCOBJ.BIN
+nix run .#viewer -- --gles2 --model 34
+```
+
+Append a game directory to use a different installation. Model, level
+and pose numbers start at zero.
+
+| Control | Action |
+| --- | --- |
+| Tab | Next archive |
+| Up / Down or click a row | Select a model |
+| Left / Right | Step through levels of detail |
+| Space | Step through stored poses, including wing sweep and gear |
+| Left drag / right drag / wheel | Orbit / pan / zoom |
+| 1 / 2 / 3 / R | Front / side / top / reset camera and selection highlight |
+| W | Cycle lighting, original palette, edges and wireframe |
+| Comma / period | Inspect the preceding or following draw primitive |
+| H / Esc | Toggle the interface / exit |
+
+List and validate all levels, poses and views in an archive without
+opening a window. With Mesa, capture a specific pose headlessly.
+
+```sh
+nix run .#viewer -- --archive SOBJECTS --list
+SDL_VIDEO_DRIVER=offscreen nix run .#viewer -- \
+  --model 0 --lod 0 --pose 7 --palette --hide-ui --snapshot local/f14.png
+```
+
+See [model format notes](docs/models.md) for the archive list,
+offsets, rendering assumptions and unsupported records. The viewer
+leaves the DOS renderer and the game files unchanged.
+
 ## Compare with DOSBox-X
 
 ```sh
@@ -49,13 +89,15 @@ The reference launcher also accepts a game directory. It starts
 `FALCONCD.EXE` in DOSBox-X with aspect correction and uses its own
 `cloud_saves/` overlay. Configure sound separately in each version.
 
-## Test the host
+## Tests
 
 `nix flake check` assembles small DOS programs and builds a test CD.
 It exercises MZ relocation, repeated divide exceptions, EMS banking,
 planar VGA, resolution changes, mouse callbacks, CD reads and save
 isolation without game data. The Unicorn patch lets Falcon handle
-successive divide overflows in its projection calculations.
+successive divide overflows in its projection calculations. A separate
+viewer check decodes synthetic models, rejects invalid references and
+renders a triangle with software Mesa under both graphics profiles.
 
 With the game installed, capture an Instant Action frame headlessly.
 
@@ -78,7 +120,7 @@ Linux. The audio code uses Nuked OPL3 for FM synthesis and SDL streams
 for Sound Blaster samples. FM music has been captured through SDL's
 disk driver. Digitized speech and full campaigns still need testing.
 Joystick input, multiplayer, Roland MIDI and PC speaker emulation are
-unsupported. Native GLES 2.0, OpenGL 3.3 and VR rendering are future work.
+unsupported. Native rendering in the game and VR remain future work.
 
 ## Get the game files
 

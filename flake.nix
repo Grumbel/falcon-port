@@ -19,6 +19,25 @@
           packages = self.packages.${system};
         in {
           inherit (packages) download extract falcon;
+          viewer = pkgs.runCommandCC "falcon-viewer-test" {
+            nativeBuildInputs = [ packages.viewer pkgs.imagemagick ];
+            SDL_VIDEO_DRIVER = "offscreen";
+            LIBGL_ALWAYS_SOFTWARE = "1";
+            MESA_SHADER_CACHE_DISABLE = "true";
+            MESA_GL_VERSION_OVERRIDE = "3.3";
+            MESA_GLES_VERSION_OVERRIDE = "2.0";
+            __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+          } ''
+            "$CC" -std=c17 -Wall -Wextra -UNDEBUG -I${./src} \
+              ${./src/model.c} ${./tests/model.c} -o test-model
+            ./test-model
+            falcon-viewer --list .
+            for api in "" --gles2; do
+              falcon-viewer $api --hide-ui --palette --snapshot frame.png .
+              test "$(magick frame.png -format '%wx%h %[hex:p{576,384}]' info:)" = '1152x768 FF0000FF'
+            done
+            touch "$out"
+          '';
           host = pkgs.runCommand "falcon-host-test" {
             nativeBuildInputs = [ packages.falcon-sdl3 pkgs.cdrkit pkgs.nasm pkgs.imagemagick ];
           } ''
@@ -36,6 +55,27 @@
             cmakeFlags = old.cmakeFlags ++ [ "-DUNICORN_ARCH=x86;aarch64" ];
           });
         in rec {
+          viewer = pkgs.stdenv.mkDerivation {
+            pname = "falcon-viewer";
+            version = "0.1.0";
+            src = ./src;
+            strictDeps = true;
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.sdl3 pkgs.libepoxy pkgs.freetype ];
+            buildPhase = ''
+              runHook preBuild
+              "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 epoxy freetype2) \
+                -DVIEWER_FONT='"${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf"' \
+                -o falcon-viewer model.c viewer/main.c viewer/render.c \
+                $(pkg-config --libs sdl3 epoxy freetype2) -lm
+              runHook postBuild
+            '';
+            installPhase = ''
+              install -Dm755 falcon-viewer "$out/bin/falcon-viewer"
+            '';
+            meta.mainProgram = "falcon-viewer";
+          };
+
           falcon-sdl3 = pkgs.stdenv.mkDerivation {
             pname = "falcon-sdl3";
             version = "0.1.0";

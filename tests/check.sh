@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com>
+set -euo pipefail
+
+mkdir -p disc/F3CD game
+printf TEST > disc/F3CD/TEST.BIN
+printf BASE > game/SAVE.DAT
+touch outside
+genisoimage -quiet -V FALCONGOLD -o game/game.gld disc
+nasm -f bin "$1" -o game/FALCONCD.EXE
+export SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy
+printf '300 move 123 67\n400 down mouse1\n' > mouse.txt
+timeout 15s falcon-sdl3 --replay mouse.txt game
+test "$(cat game/falcon-saves/SAVE.DAT)" = TEST
+test "$(cat game/SAVE.DAT)" = BASE
+printf MZ > game/FALCONCD.EXE
+if falcon-sdl3 game 2> error.log; then
+    echo "Truncated MZ accepted" >&2
+    exit 1
+fi
+grep -qx 'Expected an MZ executable' error.log

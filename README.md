@@ -1,33 +1,78 @@
 # Falcon 3.0 Gold on Linux
 
-The first milestone runs the original DOS game in DOSBox-X. It provides
-a reference for a native Linux port using SDL3 for video, audio and input.
-The longer-term rendering targets are GLES 2.0, OpenGL 3.3 and VR.
+The Linux host runs the original 16-bit `FALCONCD.EXE` in Unicorn.
+C code handles DOS and BIOS calls, timers, expanded memory, VGA and
+sound hardware. SDL3 presents the 320×200 image at a 4:3 aspect ratio,
+plays audio and handles the keyboard and mouse. The flight model, game
+logic and 3D rendering still run in the original executable.
 
-## Run the reference
+## Play
 
-From this checkout with Nix flakes enabled, run
+Enable Nix flakes and run these commands from the checkout. Skip the
+extraction step if `local/Falcon Gold/` already contains the game.
 
 ```sh
+nix run .#extract
 nix run .
 ```
 
-The launcher expects the GOG installation in `local/Falcon Gold/`.
-To use an existing installation elsewhere, pass its directory directly.
+The extractor looks for `../setup_falcon_gold_3.05_(28044).exe`.
+To use an existing GOG installation elsewhere, pass its directory.
 
 ```sh
 nix run . -- "/path/to/Falcon Gold"
 ```
 
-The launcher starts `FALCONCD.EXE` directly, skipping GOG's game selector.
-It mounts the game directory as C: and the CD image `game.gld` as D:.
-DOSBox-X uses a writable `cloud_saves/` overlay inside the game directory
-for squadron files, settings and campaigns. The launcher uses DOSBox-X
-defaults with 4:3 aspect correction.
+- Press Esc through the intro and stop when the command center appears.
+  Click **Instant Action** in the upper right to enter the F-16 cockpit.
+  Hold the right arrow to bank.
+- Press Alt+Enter to toggle fullscreen.
+- The original settings can leave the game silent. In **System Setup**,
+  select **SNDBLASTER** under **Sound and Music**, turn **Music** on
+  and select **Done**.
 
-For a quick check, press Esc through the intro screens. At the command
-center, move the pointer over **Instant Action** in the upper right and
-press Enter. The F-16 cockpit should appear with a working HUD and radar.
+The host reads the game directory as drive C and the ISO 9660 image
+`game.gld` as drive D. It redirects writes to `falcon-saves/` inside the
+installation, keeping changes separate from the original files.
+
+## Compare with DOSBox-X
+
+```sh
+nix run .#falcon
+```
+
+The reference launcher also accepts a game directory. It starts
+`FALCONCD.EXE` in DOSBox-X with aspect correction and uses its own
+`cloud_saves/` overlay. Configure sound separately in each version.
+
+## Test the host
+
+`nix flake check` assembles a small DOS program and builds a test CD.
+It exercises MZ relocation, repeated divide exceptions, EMS banking,
+planar VGA, mouse callbacks, CD reads and save isolation without game
+data. The Unicorn patch allows Falcon's divide handler to handle
+successive overflows in its projection calculations.
+
+With the game installed, capture an Instant Action frame headlessly.
+
+```sh
+SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy nix run . -- \
+  --replay tests/instant-action.txt --snapshot 16500 local/cockpit.png
+```
+
+The replay uses milliseconds from startup and mouse positions in
+320×200 game pixels. Loading time can affect the timing. The snapshot
+saves the original pixels and exits. Set `FALCON_TRACE=1` to log
+interrupts, file access and input events.
+
+## Scope
+
+The intro, command center and Instant Action have been tested on x86-64
+Linux. The audio code uses Nuked OPL3 for FM synthesis and SDL streams
+for Sound Blaster samples. FM music has been captured through SDL's
+disk driver. Digitized speech and full campaigns still need testing.
+Joystick input, multiplayer, Roland MIDI and PC speaker emulation are
+unsupported. Native GLES 2.0, OpenGL 3.3 and VR rendering are future work.
 
 ## Get the game files
 

@@ -16,9 +16,27 @@
         "type": "github"
       }
     },
+    "opl3": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1787562998,
+        "narHash": "sha256-Xf5KtIswzhcu7co5Ds4WD19FV30CQde02xJI+6PFaxM=",
+        "owner": "nukeykt",
+        "repo": "Nuked-OPL3",
+        "rev": "765ec962e473aeb767e4cba74ffdc8f588ffbfe8",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nukeykt",
+        "repo": "Nuked-OPL3",
+        "rev": "765ec962e473aeb767e4cba74ffdc8f588ffbfe8",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "opl3": "opl3"
       }
     }
   },

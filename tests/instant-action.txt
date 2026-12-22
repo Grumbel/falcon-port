@@ -1,0 +1,12 @@
+# Milliseconds from startup. Skip the intro, then select Instant Action.
+1200 down Escape
+1350 up Escape
+2400 down Escape
+2550 up Escape
+3900 down Escape
+4050 up Escape
+5200 down Escape
+5350 up Escape
+11600 move 293 25
+11900 down mouse1
+12100 up mouse1

@@ -1,0 +1,17 @@
+Unicorn delivers exceptions through UC_HOOK_INTR instead of QEMU's
+do_interrupt_all(). Clear the x86 exception-in-flight state after the
+hook handled a fault, just as normal delivery would. Otherwise Falcon's
+second independent divide overflow raises a double fault.
+
+--- a/qemu/accel/tcg/cpu-exec.c
++++ b/qemu/accel/tcg/cpu-exec.c
+@@ -422,6 +422,8 @@
+             *ret = EXCP_HLT;
+             return true;
+         }
+-
++#if defined(TARGET_X86_64)
++        env->old_exception = -1;
++#endif
+         cpu->exception_index = -1;
+     }

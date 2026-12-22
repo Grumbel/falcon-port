@@ -106,9 +106,14 @@ SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy nix run . -- \
   --replay tests/instant-action.txt --snapshot 16500 local/cockpit.png
 ```
 
-The replay uses milliseconds from startup and mouse positions in
-320×200 game pixels. Loading time can affect the timing. The snapshot
-saves the active VGA resolution before aspect correction and exits.
+Replay timestamps start at launch, in milliseconds. Mouse coordinates
+use 320×200 game pixels. To synchronize input with loading, put
+`after-open COCKPIT` on a separate line before the next event. Times
+then start from the next successful DOS open of that file. Use uppercase
+paths without a drive letter and with forward slashes.
+
+The snapshot timer always starts at launch. It saves the active VGA
+resolution before aspect correction and exits.
 Use `--snapshot 9000 local/logo.png` without a replay to capture the
 320×400 logo. Set `FALCON_TRACE=1` to log resolution changes,
 interrupts, file access and input events.

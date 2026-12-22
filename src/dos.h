@@ -26,6 +26,7 @@ typedef struct {
     uint16_t blocks[END_SEG];
     DIR *search[2];
     char pattern[128];
+    char opened[128]; // Successful INT 21h/3Dh in the current call
     bool trace;
 } Dos;
 

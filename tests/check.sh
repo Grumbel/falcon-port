@@ -8,7 +8,7 @@ touch outside
 genisoimage -quiet -V FALCONGOLD -o game/game.gld disc
 nasm -f bin "$1" -o game/FALCONCD.EXE
 export SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy
-printf '300 move 123 67\n400 down mouse1\n' > mouse.txt
+printf '300 move 123 67\n400 down mouse1\nafter-open F3CD/TEST.BIN\n50 down Space\n' > mouse.txt
 timeout 15s falcon-sdl3 --replay mouse.txt game
 test "$(cat game/falcon-saves/SAVE.DAT)" = TEST
 test "$(cat game/SAVE.DAT)" = BASE

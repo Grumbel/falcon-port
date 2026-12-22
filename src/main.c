@@ -138,7 +138,13 @@ static bool bios(Host *h, unsigned num, Regs *r)
             stop(h, ah ? al : 0);
             break;
         }
-        return dos_int(&h->dos, h->cpu, m, r);
+        if (!dos_int(&h->dos, h->cpu, m, r))
+            return false;
+        if (*h->replay.wait_open && !strcmp(h->replay.wait_open, h->dos.opened)) {
+            h->replay.wait_open[0] = 0;
+            h->replay.epoch = SDL_GetTicks();
+        }
+        break;
     case 0x2f:
         if (r->ax == 0x1500) {
             r->bx = 1;
@@ -326,7 +332,8 @@ static bool present(Host *h, bool capture)
 
 static void events(Host *h)
 {
-    while (h->replay.file && SDL_GetTicks() - h->start_ms >= h->replay.at) {
+    while (h->replay.file && !*h->replay.wait_open &&
+           SDL_GetTicks() - h->replay.epoch >= h->replay.at) {
         if (!SDL_PushEvent(&h->replay.event) || !replay_next(&h->replay, h->renderer)) {
             stop(h, 1);
             return;
@@ -582,7 +589,7 @@ static int run(Host *h, const char *dir)
     SDL_HideCursor();
     if (h->replay.file && !replay_next(&h->replay, h->renderer))
         return 1;
-    h->start_ms = SDL_GetTicks();
+    h->replay.epoch = h->start_ms = SDL_GetTicks();
     h->period = 65536 * SDL_NS_PER_SECOND / 1193182;
     h->next_tick = SDL_GetTicksNS() + h->period;
     h->resume = addr(entry.cs, entry.ip);

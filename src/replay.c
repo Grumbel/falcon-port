@@ -14,6 +14,12 @@ bool replay_next(Replay *r, SDL_Renderer *renderer)
         unsigned at, x, y;
         if (*line == '#' || *line == '\n')
             continue;
+        if (!strncmp(line, "after-open ", 11)) {
+            if (*r->wait_open || sscanf(line + 11, "%127s %c", r->wait_open, &extra) != 1)
+                goto invalid;
+            r->at = 0;
+            continue;
+        }
         if (sscanf(line, "%u %15s", &at, command) != 2 || at < r->at)
             goto invalid;
         r->at = at;
@@ -48,6 +54,8 @@ bool replay_next(Replay *r, SDL_Renderer *renderer)
         }
         return true;
     }
+    if (*r->wait_open)
+        goto invalid;
     if (ferror(r->file))
         return false;
     fclose(r->file);

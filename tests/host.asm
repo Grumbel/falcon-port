@@ -103,6 +103,13 @@ start:
     jc fail
     cmp ax,4
     jne fail
+    ; This event is relative to opening the nested CD file.
+.wait_key:
+    mov ah,1
+    int 0x16
+    jz .wait_key
+    cmp ah,0x39
+    jne fail
     ; A CD handle is read-only, including zero-length truncation.
     xor cx,cx
     mov ah,0x40

@@ -6,6 +6,8 @@
 typedef struct {
     FILE *file;
     unsigned line, at;
+    uint64_t epoch;
+    char wait_open[128];
     SDL_Event event;
 } Replay;
 

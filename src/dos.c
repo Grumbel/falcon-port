@@ -295,6 +295,7 @@ bool dos_int(Dos *d, uc_engine *cpu, uint8_t *mem, Regs *r)
     char name[128];
     bool cd;
     FILE *f = r->bx < HANDLES ? d->file[r->bx] : NULL;
+    d->opened[0] = 0;
     r->flags &= ~1u;
     switch (fn) {
     case 2:
@@ -390,8 +391,12 @@ bool dos_int(Dos *d, uc_engine *cpu, uint8_t *mem, Regs *r)
             fail(r, 4);
             break;
         }
+        // The ISO reader splits the path in place.
+        if (fn == 0x3d)
+            strcpy(d->opened, name);
         f = game_open(d, name, cd, fn == 0x3c, fn == 0x3d && (al & 3), i);
         if (!f) {
+            d->opened[0] = 0;
             fail(r, 2);
             break;
         }

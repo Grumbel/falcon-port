@@ -797,7 +797,7 @@ static void draw_eye(void *user, const float clip[16])
         float world[16];
         matrix_multiply(clip, scale, world);
         native_panorama(h->shared.panorama, world);
-        native_layer(NATIVE_HUD, f->scene, &f->view, hud_distance, clip);
+        native_symbols(f->scene, &f->view, hud_distance, cockpit_distance, clip);
         native_layer(NATIVE_FRAME, f->scene, &f->view, cockpit_distance, clip);
     } else if (f->page.height) {
         // A flat 4:3 screen, 60 degrees wide

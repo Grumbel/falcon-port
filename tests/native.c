@@ -6,6 +6,7 @@
 #include <SDL3/SDL.h>
 #include <epoxy/gl.h>
 #include <assert.h>
+#include <math.h>
 #include <string.h>
 
 static Vga vga;
@@ -106,10 +107,77 @@ int main(void)
     native_camera(&scene->views[0], camera);
     for (int i = 0; i < 2; ++i) {
         glClear(GL_COLOR_BUFFER_BIT);
-        native_layer(i ? NATIVE_FRAME : NATIVE_HUD, 7, &scene->views[0], i ? 2 : 500, camera);
+        if (i)
+            native_layer(NATIVE_FRAME, 7, &scene->views[0], 2, camera);
+        else
+            native_symbols(7, &scene->views[0], 500, 2, camera);
         assert(pixel(101, 30) == (i ? 0xff00ff : 0xffffff));
         assert(pixel(41, 100) == (i ? 0xffffff : 0xff00ff));
         assert(pixel(102, 30) == 0xff00ff);
+    }
+
+    // A frame around the center hides symbols beyond it, also from the side.
+    memset(vga.mark, 7, sizeof vga.mark);
+    for (int y = 50; y <= 150; ++y)
+        for (int x = 100; x <= 220; ++x)
+            if (y == 50 || y == 150 || x == 100 || x == 220)
+                vga.mark[x % 4][y * 80 + x / 4] = 0;
+    for (int x = 80; x < 240; ++x)
+        vga.mark[x % 4][90 * 80 + x / 4] = SCENE_HUD;
+    vga.mark[0][90 * 80 + 25] = vga.mark[0][90 * 80 + 55] = 0;
+    vga_read(&vga, &page);
+    native_upload(&page);
+    for (int i = 0; i < 2; ++i) {
+        // Moving right by 40 pixels at the distance of the frame
+        const float side[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -i * 80 / 318.f, 0, 0, 1};
+        float moved[16];
+        matrix_multiply(camera, side, moved);
+        glClear(GL_COLOR_BUFFER_BIT);
+        native_symbols(7, &scene->views[0], 50000, 2, moved);
+        assert(pixel(90, 90) == (i ? 0xffffff : 0xff00ff) && pixel(230, 90) == 0xff00ff);
+        assert(pixel(120, 90) == 0xffffff && pixel(170, 90) == 0xffffff);
+        assert(pixel(200, 90) == (i ? 0xff00ff : 0xffffff));
+    }
+
+    // Symbols only stick to the world.
+    vga.seq[4] = 6;
+    vga.tag = SCENE_HUD;
+    vga.mark[0][0] = 0;
+    vga.mark[0][1] = 7;
+    uc_engine *cpu;
+    assert(!uc_open(UC_ARCH_X86, UC_MODE_16, &cpu) && !vga_map(&vga, cpu));
+    assert(!uc_mem_write(cpu, 0xa0000, "\5\5", 2));
+    assert(vga.mark[0][0] == 0 && vga.mark[0][1] == SCENE_HUD);
+    uc_close(cpu);
+
+    // A sprite of a fixed size with a transparent half
+    memset(vga.mark, 7, sizeof vga.mark);
+    vga_read(&vga, &page);
+    native_upload(&page);
+    scene->command_count = 2;
+    scene->commands[1] = (SceneCommand){.kind = SCENE_SPRITE};
+    scene->sprite_count = 1;
+    scene->sprites[0] = (SceneSprite){.center = {0, 0, 7e6f},
+                                      .size = {INFINITY, INFINITY},
+                                      .limit = {20, 10},
+                                      .width = 2,
+                                      .height = 1,
+                                      .key = 9};
+    scene->texel_count = 2;
+    scene->texels[0] = 3;
+    scene->texels[1] = 9;
+    Panorama panorama = {.camera = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+    for (int i = 0; i < PANORAMA_FACES; ++i)
+        panorama.scene[i] = scene;
+    for (int i = 0; i < 2; ++i) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (i)
+            native_panorama(&panorama, camera);
+        else
+            native_scene(scene, area);
+        assert(pixel(153, 98) == 0xff0000 && pixel(153, 103) == 0xff0000);
+        assert(pixel(148, 98) == 0x0000ff && pixel(167, 98) == 0x0000ff);
+        assert(pixel(153, 93) == 0x0000ff && pixel(153, 108) == 0x00ff00);
     }
     assert(glGetError() == GL_NO_ERROR);
     native_quit();

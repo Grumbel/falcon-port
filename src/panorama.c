@@ -205,6 +205,8 @@ static int work(void *user)
         memcpy(to, from, offsetof(Scene, commands));
         memcpy(to->commands, from->commands, from->command_count * sizeof *from->commands);
         memcpy(to->points, from->points, from->point_count * sizeof *from->points);
+        memcpy(to->sprites, from->sprites, from->sprite_count * sizeof *from->sprites);
+        memcpy(to->texels, from->texels, from->texel_count);
         SDL_LockMutex(p->lock);
         p->failed |= w->failed;
         if (!--p->busy)
@@ -311,8 +313,10 @@ void panorama_block(PanoramaCapture *p, uc_engine *cpu, const uint8_t *m, const 
     if (!copy_ems(&p->ems, ems))
         return;
     // Skip rasterization, the capture precedes it.
-    p->mem[CODE + 0x069b] = p->mem[CODE + 0x1066] = p->mem[CODE + 0xa257] = 0xc3; // RET
-    p->mem[CODE + 0x97d3] = 0xeb;                                                 // JMP 980c
+    p->mem[CODE + 0x069b] = p->mem[CODE + 0x1066] = 0xc3; // RET
+    p->mem[CODE + 0xa257] = p->mem[CODE + 0x1f01] = 0xc3;
+    p->mem[CODE + 0x7389] = p->mem[CODE + 0x7618] = 0xcb; // RETF
+    p->mem[CODE + 0x97d3] = 0xeb;                         // JMP 980c
     p->mem[CODE + 0x97d4] = 0x980c - 0x97d5;
     void *values[REGISTERS];
     memset(p->regs, 0, sizeof p->regs);

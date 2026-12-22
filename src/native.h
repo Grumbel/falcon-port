@@ -27,11 +27,14 @@ void native_camera(const SceneView *view, float out[16]);
 /* VGA pixels. Leaves out the ones with the mark of the scene, unless zero. */
 void native_overlay(uint8_t scene, NativeArea area);
 /* Parts of the page in space, along the rays of the guest's camera at the
-   given distance ahead. The HUD consists of the symbols inside the view.
+   given distance ahead. The HUD consists of the symbols over the world.
    The frame is the rest without the world. */
-typedef enum { NATIVE_ALL, NATIVE_HUD, NATIVE_FRAME } NativeLayer;
+typedef enum { NATIVE_ALL, NATIVE_HUD, NATIVE_FRAME } NativeLayer; // See native_symbols.
 void native_layer(NativeLayer layer, uint8_t scene, const SceneView *view, float distance,
                   const float clip_from_camera[16]);
+/* The HUD, seen through the opening of a frame at another distance */
+void native_symbols(uint8_t scene, const SceneView *view, float distance, float frame,
+                    const float clip_from_camera[16]);
 
 /* Column-major 4x4 matrices */
 void matrix_multiply(const float a[16], const float b[16], float out[16]);

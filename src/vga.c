@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 #include "vga.h"
+#include "scene.h"
 #include <string.h>
 
 void vga_reset(Vga *v)
@@ -83,7 +84,11 @@ static void write_vram(uc_engine *cpu, uint64_t offset, unsigned size, uint64_t 
                 break;
             }
             v->plane[p][pos] = (data & mask) | (old & ~mask);
-            v->mark[p][pos] = mask ? v->tag : v->latch_mark[p];
+            // Symbols belong to whatever they cover, unless it is the world.
+            if (!mask)
+                v->mark[p][pos] = v->latch_mark[p];
+            else if (v->tag != SCENE_HUD || v->mark[p][pos])
+                v->mark[p][pos] = v->tag;
         }
     }
 }

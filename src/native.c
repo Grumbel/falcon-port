@@ -15,11 +15,13 @@ typedef struct {
 
 enum { VERTICES = 65536, ROWS = VGA_ROWS };
 
-static GLuint flat_program, horizon_program, overlay_program;
+static GLuint flat_program, horizon_program, overlay_program, sprite_program;
 static GLuint vao, empty_vao, buffer, pixel_texture, mark_texture, palette_texture;
+static GLuint glass_texture, texel_texture;
 static Vertex vertices[VERTICES];
 static unsigned vertex_count;
 static int page_height;
+static uint8_t page_marks[VGA_ROWS * VGA_WIDTH];
 static ScenePoint eye; // World position of the viewer, near the origin
 
 /* World axes to clip space. No depth buffer: the guest sorts its objects. */
@@ -70,6 +72,32 @@ static const char horizon_fragment[] =
     " result=vec4(ramp(c),1.0);\n"
     "}\n";
 
+/* Bitmaps with a transparent color, nearest neighbor with soft borders */
+static const char sprite_vertex[] =
+    "OUTPUT vec2 pos; uniform mat4 projection; uniform vec3 center, right, down;\n"
+    "uniform vec2 heading; out float gl_ClipDistance[2];\n"
+    "void main(){\n"
+    " pos=vec2(gl_VertexID&1,gl_VertexID>>1);\n"
+    " vec3 at=center+(pos.x-0.5)*right+(pos.y-0.5)*down;\n"
+    " float ahead=1.002*dot(at.xz,heading), side=dot(at.xz,vec2(heading.y,-heading.x));\n"
+    " gl_ClipDistance[0]=ahead-side; gl_ClipDistance[1]=ahead+side;\n"
+    " gl_Position=projection*vec4(at,1.0);\n"
+    "}\n";
+static const char sprite_fragment[] =
+    "in vec2 pos; out vec4 result; uniform sampler2D palette; uniform usampler2D texels;\n"
+    "uniform ivec2 size; uniform int first; uniform uint key;\n"
+    "vec4 texel(ivec2 p){\n"
+    " p=clamp(p,ivec2(0),size-1); int i=first+p.y*size.x+p.x;\n"
+    " uint c=texelFetch(texels,ivec2(i&255,i>>8),0).r;\n"
+    " return c==key?vec4(0.0):vec4(texelFetch(palette,ivec2(c,0),0).rgb,1.0);\n"
+    "}\n"
+    "void main(){\n"
+    " vec2 p=pos*vec2(size)-0.5, base=floor(p);\n"
+    " vec2 w=clamp((p-base-0.5)/max(fwidth(p),1e-4)+0.5,0.0,1.0); ivec2 i=ivec2(base);\n"
+    " result=mix(mix(texel(i),texel(i+ivec2(1,0)),w.x),\n"
+    "  mix(texel(i+ivec2(0,1)),texel(i+ivec2(1,1)),w.x),w.y);\n"
+    "}\n";
+
 static const char overlay_vertex[] = "OUTPUT vec2 pos; uniform mat4 place;\n"
                                      "void main(){ pos=vec2(gl_VertexID&1,1-(gl_VertexID>>1)); "
                                      "gl_Position=place*vec4(pos,0.0,1.0); }\n";
@@ -77,19 +105,20 @@ static const char overlay_vertex[] = "OUTPUT vec2 pos; uniform mat4 place;\n"
 static const char overlay_fragment[] =
     "in vec2 pos; out vec4 result; uniform sampler2D palette;\n"
     "uniform usampler2D pixels, marks; uniform vec2 size; uniform uint scene;\n"
-    "uniform int layer; uniform ivec4 view;\n"
+    "uniform int layer; uniform usampler2D glass; uniform vec4 window;\n"
     "vec4 texel(ivec2 p){\n"
     " p=clamp(p,ivec2(0),ivec2(size)-1);\n"
     " uint mark=texelFetch(marks,p,0).r;\n"
     // The guest leaves the first column of its 3D view black.
     " if(p.x==0&&texelFetch(marks,ivec2(1,p.y),0).r==scene) mark=scene;\n"
-    " bool "
-    "symbol=layer!=0&&mark==255u&&all(greaterThanEqual(p,view.xy))&&all(lessThanEqual(p,view.zw));"
-    "\n"
+    " bool symbol=layer!=0&&mark==255u;\n"
     " if((scene!=0u&&mark==scene)||symbol!=(layer==1)) return vec4(0.0);\n"
     " return vec4(texelFetch(palette,ivec2(texelFetch(pixels,p,0).r,0),0).rgb,1.0);\n"
     "}\n"
     "void main(){\n"
+    // The page position in the cockpit on the line of sight
+    " if(layer==1&&texelFetch(glass,clamp(ivec2(floor((window.xy+pos*window.zw)*size)),\n"
+    "  ivec2(0),ivec2(size)-1),0).r==0u) discard;\n"
     " vec2 p=pos*size-0.5, base=floor(p);\n"
     " vec2 w=clamp((p-base-0.5)/max(fwidth(p),1e-4)+0.5,0.0,1.0); ivec2 i=ivec2(base);\n"
     " result=mix(mix(texel(i),texel(i+ivec2(1,0)),w.x),\n"
@@ -119,6 +148,8 @@ static void samplers(GLuint program)
     glUniform1i(glGetUniformLocation(program, "palette"), 0);
     glUniform1i(glGetUniformLocation(program, "pixels"), 1);
     glUniform1i(glGetUniformLocation(program, "marks"), 2);
+    glUniform1i(glGetUniformLocation(program, "glass"), 3);
+    glUniform1i(glGetUniformLocation(program, "texels"), 4);
 }
 
 bool native_init(void)
@@ -127,14 +158,18 @@ bool native_init(void)
     flat_program = gl_program(false, flat_vertex, flat_fragment, attributes);
     horizon_program = gl_program(false, quad_vertex, horizon_fragment, attributes + 4);
     overlay_program = gl_program(false, overlay_vertex, overlay_fragment, attributes + 4);
-    if (!flat_program || !horizon_program || !overlay_program)
+    sprite_program = gl_program(false, sprite_vertex, sprite_fragment, attributes + 4);
+    if (!flat_program || !horizon_program || !overlay_program || !sprite_program)
         return false;
     samplers(flat_program);
     samplers(horizon_program);
     samplers(overlay_program);
+    samplers(sprite_program);
     palette_texture = texture(GL_RGB8, 256, 1);
     pixel_texture = texture(GL_R8UI, VGA_WIDTH, ROWS);
     mark_texture = texture(GL_R8UI, VGA_WIDTH, ROWS);
+    glass_texture = texture(GL_R8UI, VGA_WIDTH, ROWS);
+    texel_texture = texture(GL_R8UI, 256, SCENE_TEXELS / 256);
     glGenVertexArrays(1, &empty_vao);
     glGenVertexArrays(1, &vao);
     glBindVertexArray(vao);
@@ -158,21 +193,23 @@ bool native_init(void)
 
 void native_quit(void)
 {
-    GLuint textures[] = {pixel_texture, mark_texture, palette_texture}, arrays[] = {vao, empty_vao};
-    glDeleteTextures(3, textures);
+    GLuint textures[] = {pixel_texture, mark_texture, palette_texture, glass_texture,
+                         texel_texture};
+    GLuint arrays[] = {vao, empty_vao};
+    glDeleteTextures(5, textures);
     glDeleteVertexArrays(2, arrays);
     glDeleteBuffers(1, &buffer);
     glDeleteProgram(flat_program);
     glDeleteProgram(horizon_program);
     glDeleteProgram(overlay_program);
+    glDeleteProgram(sprite_program);
 }
 
-static void upload(GLenum unit, GLuint id, const uint8_t *data)
+static void upload(GLenum unit, GLuint id, int width, int height, const uint8_t *data)
 {
     glActiveTexture(unit);
     glBindTexture(GL_TEXTURE_2D, id);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, VGA_WIDTH, page_height, GL_RED_INTEGER,
-                    GL_UNSIGNED_BYTE, data);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED_INTEGER, GL_UNSIGNED_BYTE, data);
 }
 
 void native_upload(const VgaPage *page)
@@ -182,8 +219,9 @@ void native_upload(const VgaPage *page)
         palette[i] = page->dac[i] * 255u / 63;
     page_height = page->height;
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    upload(GL_TEXTURE1, pixel_texture, page->pixels);
-    upload(GL_TEXTURE2, mark_texture, page->marks);
+    memcpy(page_marks, page->marks, VGA_WIDTH * page_height);
+    upload(GL_TEXTURE1, pixel_texture, VGA_WIDTH, page_height, page->pixels);
+    upload(GL_TEXTURE2, mark_texture, VGA_WIDTH, page_height, page->marks);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, palette_texture);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGB, GL_UNSIGNED_BYTE, palette);
@@ -393,6 +431,59 @@ static void draw_horizon(const SceneHorizon *h, const float clip[16])
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
+static void upload_texels(const Scene *scene)
+{
+    if (scene->texel_count)
+        upload(GL_TEXTURE4, texel_texture, 256, (scene->texel_count + 255) / 256, scene->texels);
+}
+
+static ScenePoint cross(ScenePoint a, ScenePoint b, float length)
+{
+    ScenePoint v = {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    float scale = length / fmaxf(sqrtf(v.x * v.x + v.y * v.y + v.z * v.z), 1e-6f);
+    return (ScenePoint){v.x * scale, v.y * scale, v.z * scale};
+}
+
+/* Uses the size limits of the guest and lies parallel to its screen if
+   it has a camera. Otherwise the bitmap stands upright and faces the
+   viewer. Set the projection of the flat program first. */
+static void draw_sprite(const SceneSprite *s, const SceneView *view, const float clip[16],
+                        bool parallel, const float heading[2])
+{
+    ScenePoint to = {s->center.x - eye.x, s->center.y - eye.y, s->center.z - eye.z}, right, down;
+    float distance = sqrtf(to.x * to.x + to.y * to.y + to.z * to.z), size[2];
+    const float (*m)[3] = view->camera;
+    if (parallel)
+        distance = to.x * m[0][2] + to.y * m[1][2] + to.z * m[2][2];
+    if (distance < 1)
+        return;
+    for (int i = 0; i < 2; ++i) {
+        float limit = s->limit[i] * distance / view->focal;
+        size[i] = parallel || isinf(s->size[i]) ? fminf(s->size[i], limit) : s->size[i];
+    }
+    if (parallel) {
+        right = (ScenePoint){m[0][0] * size[0], m[1][0] * size[0], m[2][0] * size[0]};
+        down = (ScenePoint){m[0][1] * size[1], m[1][1] * size[1], m[2][1] * size[1]};
+    } else {
+        right = cross((ScenePoint){0, 1, 0}, to, size[0]);
+        down = cross(to, right, size[1]);
+    }
+    glUseProgram(sprite_program);
+    glUniformMatrix4fv(glGetUniformLocation(sprite_program, "projection"), 1, GL_FALSE, clip);
+    glUniform3f(glGetUniformLocation(sprite_program, "center"), s->center.x, s->center.y,
+                s->center.z);
+    glUniform3f(glGetUniformLocation(sprite_program, "right"), right.x, right.y, right.z);
+    glUniform3f(glGetUniformLocation(sprite_program, "down"), down.x, down.y, down.z);
+    glUniform2f(glGetUniformLocation(sprite_program, "heading"), heading[0], heading[1]);
+    glUniform2i(glGetUniformLocation(sprite_program, "size"), s->width, s->height);
+    glUniform1i(glGetUniformLocation(sprite_program, "first"), s->texels);
+    glUniform1ui(glGetUniformLocation(sprite_program, "key"), s->key);
+    glBindVertexArray(empty_vao);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
 static void append_command(const Scene *scene, const SceneCommand *c)
 {
     if (vertex_count > VERTICES - 1024)
@@ -411,6 +502,7 @@ void native_scene(const Scene *scene, NativeArea area)
     glEnable(GL_BLEND);
     int current = -1;
     float clip[16];
+    upload_texels(scene);
     for (unsigned i = 0; i < scene->command_count; ++i) {
         const SceneCommand *c = &scene->commands[i];
         if (c->view != current) {
@@ -431,6 +523,10 @@ void native_scene(const Scene *scene, NativeArea area)
         if (c->kind == SCENE_HORIZON) {
             flush();
             draw_horizon(&scene->horizon[current], clip);
+        } else if (c->kind == SCENE_SPRITE) {
+            flush();
+            draw_sprite(&scene->sprites[c->first], &scene->views[current], clip, true,
+                        (float[]){0, 0});
         } else
             append_command(scene, c);
     }
@@ -458,10 +554,17 @@ void native_panorama(const Panorama *p, const float clip[16])
         const SceneView *view = &scene->views[0];
         set_projection(all, view->focal);
         // Horizontal components of the direction ahead
-        glUniform2f(glGetUniformLocation(flat_program, "heading"), view->camera[0][2],
-                    view->camera[2][2]);
-        for (unsigned j = 0; j < scene->command_count; ++j)
-            append_command(scene, &scene->commands[j]);
+        const float heading[2] = {view->camera[0][2], view->camera[2][2]};
+        glUniform2f(glGetUniformLocation(flat_program, "heading"), heading[0], heading[1]);
+        upload_texels(scene);
+        for (unsigned j = 0; j < scene->command_count; ++j) {
+            const SceneCommand *c = &scene->commands[j];
+            if (c->kind == SCENE_SPRITE) {
+                flush();
+                draw_sprite(&scene->sprites[c->first], view, all, false, heading);
+            } else
+                append_command(scene, c);
+        }
         flush();
     }
     glDisable(GL_CLIP_DISTANCE0);
@@ -469,16 +572,42 @@ void native_panorama(const Panorama *p, const float clip[16])
     glDisable(GL_BLEND);
 }
 
-static void draw_layer(NativeLayer layer, uint8_t scene, const SceneView *view,
-                       const float place[16])
+/* The part of the page through which the pilot sees the world and the
+   symbols, up to the frame around the center. Without a frame this is
+   the whole page, as in views from outside. */
+static void find_glass(const SceneView *view)
+{
+    static uint8_t glass[VGA_ROWS * VGA_WIDTH];
+    static int stack[VGA_ROWS * VGA_WIDTH];
+    int size = VGA_WIDTH * page_height, count = 0;
+    int start = (int)view->cy * VGA_WIDTH + (int)view->cx;
+    bool open = start < 0 || start >= size || !page_marks[start];
+    memset(glass, 0, size);
+    if (!open) {
+        glass[start] = 1;
+        stack[count++] = start;
+    }
+    while (count && !open) {
+        int at = stack[--count], x = at % VGA_WIDTH;
+        open = x <= view->left + 1 || x >= view->right;
+        const int next[] = {at - 1, at + 1, at - VGA_WIDTH, at + VGA_WIDTH};
+        for (int i = 0; i < 4 && !open; ++i)
+            if (next[i] >= 0 && next[i] < size && page_marks[next[i]] && !glass[next[i]]) {
+                glass[next[i]] = 1;
+                stack[count++] = next[i];
+            }
+    }
+    if (open)
+        memset(glass, 1, size);
+    upload(GL_TEXTURE3, glass_texture, VGA_WIDTH, page_height, glass);
+}
+
+static void draw_layer(NativeLayer layer, uint8_t scene, const float place[16])
 {
     glUseProgram(overlay_program);
     glUniform2f(glGetUniformLocation(overlay_program, "size"), VGA_WIDTH, page_height);
     glUniform1ui(glGetUniformLocation(overlay_program, "scene"), scene);
     glUniform1i(glGetUniformLocation(overlay_program, "layer"), layer);
-    if (view)
-        glUniform4i(glGetUniformLocation(overlay_program, "view"), view->left, view->top,
-                    view->right, view->bottom);
     glUniformMatrix4fv(glGetUniformLocation(overlay_program, "place"), 1, GL_FALSE, place);
     glBindVertexArray(empty_vao);
     glEnable(GL_BLEND);
@@ -492,7 +621,23 @@ void native_overlay(uint8_t scene, NativeArea area)
 {
     static const float screen[] = {2, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -1, 1, 0, 1};
     glViewport(area.x, area.y, area.width, area.height);
-    draw_layer(NATIVE_ALL, scene, NULL, screen);
+    draw_layer(NATIVE_ALL, scene, screen);
+}
+
+void native_symbols(uint8_t scene, const SceneView *view, float distance, float frame,
+                    const float clip[16])
+{
+    // Follow the line of sight from the symbols back to the frame.
+    ScenePoint from = center(clip);
+    float t = (frame - from.z) / (distance - from.z), sx = view->focal / (frame * VGA_WIDTH),
+          sy = view->focal / (frame * page_height), grow = t * distance / frame;
+    float x = (view->cx + .5f) / VGA_WIDTH, y = (view->cy + .5f) / page_height;
+    glUseProgram(overlay_program);
+    glUniform4f(glGetUniformLocation(overlay_program, "window"),
+                x * (1 - grow) + from.x * (1 - t) * sx, y * (1 - grow) + from.y * (1 - t) * sy,
+                grow, grow);
+    find_glass(view);
+    native_layer(NATIVE_HUD, scene, view, distance, clip);
 }
 
 void native_layer(NativeLayer layer, uint8_t scene, const SceneView *view, float distance,
@@ -517,5 +662,5 @@ void native_layer(NativeLayer layer, uint8_t scene, const SceneView *view, float
                            distance,
                            1};
     matrix_multiply(clip, plane, all);
-    draw_layer(layer, scene, view, all);
+    draw_layer(layer, scene, all);
 }

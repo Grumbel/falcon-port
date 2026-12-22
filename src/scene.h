@@ -21,17 +21,28 @@ typedef struct {
     float camera[3][3]; // World axis to camera axis
 } SceneView;
 
-/* Pixel mark for lines and text of the head-up display */
-enum { SCENE_HUD = 255 };
+/* Pixel mark for the head-up display, and the number of driver routines
+   that draw it */
+enum { SCENE_HUD = 255, SCENE_SYMBOLS = 7 };
 
-enum { SCENE_HORIZON, SCENE_POLYGON, SCENE_LINE };
+enum { SCENE_HORIZON, SCENE_POLYGON, SCENE_LINE, SCENE_SPRITE };
 
 typedef struct {
     uint8_t kind, view, color;
     uint8_t coverage; // Set pixels in the 8x8 fill mask, 64 when solid
     bool cull;
-    uint16_t first, count;
+    uint16_t first, count; // Points, or the index of a sprite
 } SceneCommand;
+
+/* A bitmap that faces the viewer, such as the sun or smoke */
+typedef struct {
+    ScenePoint center;
+    float size[2];  // World units, or infinite to always use the limit
+    float limit[2]; // Largest size in VGA pixels
+    uint16_t width, height;
+    uint32_t source, texels; // Guest address, start in the scene's texels
+    uint8_t key;             // Transparent color
+} SceneSprite;
 
 typedef struct {
     uint8_t sky, ground;
@@ -39,15 +50,18 @@ typedef struct {
 } SceneHorizon;
 
 enum { SCENE_POINTS = 32768, SCENE_COMMANDS = 8192, SCENE_VIEWS = 16, SCENE_HISTORY = 4 };
+enum { SCENE_SPRITES = 256, SCENE_TEXELS = 65536 };
 
 /* Commands are in the painter's order of the guest. */
 typedef struct {
     uint8_t id; // Matches the VGA pixel marks. Neither zero nor SCENE_HUD.
-    unsigned point_count, command_count, view_count;
+    unsigned point_count, command_count, view_count, sprite_count, texel_count;
     SceneView views[SCENE_VIEWS];
     SceneHorizon horizon[SCENE_VIEWS]; // Indexed by view
     SceneCommand commands[SCENE_COMMANDS];
     ScenePoint points[SCENE_POINTS];
+    SceneSprite sprites[SCENE_SPRITES];
+    uint8_t texels[SCENE_TEXELS];
 } Scene;
 
 /* Where the guest placed the mesh it is about to draw. */
@@ -59,7 +73,8 @@ typedef struct {
 
 /* Read-only observer of the 3D code in FALCONCD.EXE. While the guest
    draws something captured here, tag holds the id of the scene. It holds
-   SCENE_HUD for other lines and text, which include the instruments.
+   SCENE_HUD for other lines, text and masks. The VGA ignores it where
+   the page doesn't show the world, such as on the instruments.
    Otherwise it is zero. */
 typedef struct {
     Scene history[SCENE_HISTORY];
@@ -67,10 +82,10 @@ typedef struct {
     uint8_t tag, *vga_tag;
     bool checked, supported, flipped, captured;
     SceneObject object;
-    uint32_t driver, hud[4]; // VGA driver and its entries for text and lines
-    bool symbols;            // Inside one of them
-    float widen_x, widen_y;  // Undo a squeezed camera matrix, normally 1
-    uint32_t end;            // Block that ends the current draw
+    uint32_t driver, hud[SCENE_SYMBOLS]; // VGA driver and its entries for symbols
+    uint32_t symbols;                    // Block that ends the current one
+    float widen_x, widen_y;              // Undo a squeezed camera matrix, normally 1
+    uint32_t end;                        // Block that ends the current draw
 } SceneCapture;
 
 void scene_init(SceneCapture *s, uint8_t *vga_tag);

@@ -50,6 +50,9 @@ static bool supported(const uint8_t *m)
         {0x1d26, {0x1e, 0x06, 0x8c, 0xd8, 0x8e, 0xc0}},
         {0x1d6e, {0x1e, 0x06, 0x8c, 0xd8, 0x8e, 0xc0}},
         {0x91b4, {0x1e, 0x06, 0x2e, 0x8b, 0x0e, 0x26}},
+        {0x1f01, {0x06, 0xb8, 0x1e, 0x73, 0x8e, 0xc0}},
+        {0x7389, {0x1e, 0x06, 0x2e, 0x8c, 0x06, 0x52}},
+        {0x7618, {0x1e, 0x06, 0x2e, 0x8c, 0x06, 0x52}},
     };
     for (size_t i = 0; i < sizeof known / sizeof *known; ++i)
         if (memcmp(m + CODE + known[i].addr, known[i].code, sizeof known[i].code))
@@ -77,6 +80,7 @@ static Scene *next_scene(SceneCapture *s)
     Scene *scene = &s->history[s->current];
     scene->id = id;
     scene->point_count = scene->command_count = scene->view_count = 0;
+    scene->sprite_count = scene->texel_count = 0;
     s->flipped = false;
     return scene;
 }
@@ -205,12 +209,113 @@ static ScenePoint point(const SceneCapture *s, const SceneView *view, const uint
     return (ScenePoint){world[0], world[1], world[2]};
 }
 
+static Scene *current_scene(SceneCapture *s)
+{
+    Scene *scene = &s->history[s->current];
+    return s->flipped || !scene->id ? next_scene(s) : scene;
+}
+
+/* Decode a bitmap of one byte or two packed pixels per byte. */
+static bool texels(Scene *scene, SceneSprite *sprite, const uint8_t *m, unsigned segment,
+                   unsigned mesh, bool packed)
+{
+    sprite->source = addr(segment, mesh);
+    for (unsigned i = 0; i < scene->sprite_count; ++i)
+        if (scene->sprites[i].source == sprite->source) {
+            sprite->texels = scene->sprites[i].texels;
+            return true;
+        }
+    unsigned count = sprite->width * sprite->height;
+    if (!count || count > SCENE_TEXELS - scene->texel_count)
+        return false;
+    const uint8_t *colors = m + addr(segment, (uint16_t)(mesh + 14));
+    unsigned data = packed ? word(m + addr(segment, (uint16_t)(mesh + 30))) : mesh + 14;
+    uint8_t *out = scene->texels + scene->texel_count;
+    for (unsigned i = 0; i < count; ++i) {
+        uint8_t byte = m[addr(segment, (uint16_t)(data + (packed ? i / 2 : i)))];
+        out[i] = !packed ? byte : colors[i % 2 ? byte & 15 : byte >> 4];
+    }
+    sprite->texels = scene->texel_count;
+    scene->texel_count += count;
+    return true;
+}
+
+/* A place in the scene for a bitmap at the position of the object that
+   the guest is about to draw */
+static SceneSprite *next_sprite(SceneCapture *s, uc_engine *cpu, Scene *scene)
+{
+    unsigned instance = addr(reg(cpu, UC_X86_REG_DS), reg(cpu, UC_X86_REG_DI));
+    if (!s->object.valid || instance != s->object.address || scene->sprite_count == SCENE_SPRITES)
+        return NULL;
+    const float *offset = s->object.offset;
+    SceneSprite *out = &scene->sprites[scene->sprite_count];
+    *out = (SceneSprite){.center = {offset[0], offset[1], offset[2]}, .size = {INFINITY, INFINITY}};
+    return out;
+}
+
+/* Distant objects are a single pixel with the color in SI. */
+static void dot(SceneCapture *s, uc_engine *cpu, const uint8_t *m)
+{
+    s->captured = false;
+    Scene *scene = current_scene(s);
+    SceneSprite *out = next_sprite(s, cpu, scene);
+    if (!out || scene->texel_count == SCENE_TEXELS)
+        return;
+    SceneCommand *c = command(s, scene, m, SCENE_SPRITE, 0);
+    if (!c)
+        return;
+    uint8_t color = reg(cpu, UC_X86_REG_SI);
+    out->width = out->height = out->limit[0] = out->limit[1] = 1;
+    out->texels = scene->texel_count;
+    out->key = ~color;
+    scene->texels[scene->texel_count++] = color;
+    c->first = scene->sprite_count++;
+    s->captured = true;
+}
+
+/* The sun has a fixed size in pixels. Smoke and explosions scale with
+   the distance up to a limit. ES:SI points to the offset of the center,
+   flags, transparent color, largest size, size and pixels. */
+static void sprite(SceneCapture *s, uc_engine *cpu, const uint8_t *m, bool scaled)
+{
+    s->captured = false;
+    Scene *scene = current_scene(s);
+    unsigned segment = reg(cpu, UC_X86_REG_ES), mesh = reg(cpu, UC_X86_REG_SI);
+    SceneSprite *out = next_sprite(s, cpu, scene);
+    if (!out)
+        return;
+    const uint8_t *p = m + addr(segment, mesh);
+    bool packed = p[4] & 1;
+    out->limit[0] = out->width = word(p + 10) << packed;
+    out->limit[1] = out->height = word(p + 12);
+    out->key = p[5];
+    if (!texels(scene, out, m, segment, mesh, packed))
+        return;
+    SceneCommand *c = command(s, scene, m, SCENE_SPRITE, 0);
+    if (!c)
+        return;
+    c->first = scene->sprite_count++;
+    if (scaled) {
+        const SceneView *view = &scene->views[c->view];
+        float unit =
+            sword(m + s->object.address + 0x20) * (float)(1 << (word(m + CODE + 0x26) & 15));
+        float right = sword(p) * unit / 256, down = sword(p + 2) * unit / 256;
+        out->center.x += right * view->camera[0][0] + down * view->camera[0][1];
+        out->center.y += right * view->camera[1][0] + down * view->camera[1][1];
+        out->center.z += right * view->camera[2][0] + down * view->camera[2][1];
+        out->size[0] = out->width * unit / 512;
+        out->size[1] = out->height * unit / 512;
+        // The guest scales into a buffer of 110x88 pixels.
+        out->limit[0] = fminf(word(p + 6) << packed, 110);
+        out->limit[1] = fminf(word(p + 8), 88);
+    }
+    s->captured = true;
+}
+
 static void begin(SceneCapture *s, uc_engine *cpu, const uint8_t *m, unsigned kind, bool haze)
 {
     s->captured = false;
-    Scene *scene = &s->history[s->current];
-    if (s->flipped || !scene->id)
-        scene = next_scene(s);
+    Scene *scene = current_scene(s);
     const uint8_t *code = m + CODE;
     if (kind == SCENE_HORIZON) {
         SceneCommand *c = command(s, scene, m, kind, 0);
@@ -240,7 +345,7 @@ static void begin(SceneCapture *s, uc_engine *cpu, const uint8_t *m, unsigned ki
     s->captured = true;
 }
 
-/* Tag the pixels until the routine returns to its near caller. */
+/* Tag the pixels until the routine returns to its caller. */
 static void owned(SceneCapture *s, uc_engine *cpu, const uint8_t *m)
 {
     if (!s->end && s->captured) {
@@ -254,27 +359,27 @@ static void owned(SceneCapture *s, uc_engine *cpu, const uint8_t *m)
    three byte stub that patches the caller to skip it next time. */
 static void find_driver(SceneCapture *s, const uint8_t *m)
 {
-    static const uint8_t routines[] = {19, 20, 22, 25};
+    // Tracers, lines, text in two flavors and the circle of missile seekers
+    static const uint8_t routines[SCENE_SYMBOLS] = {8, 11, 19, 20, 22, 25, 42};
     s->driver = addr(word(m + CODE + 0x29c2), 0);
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < SCENE_SYMBOLS; ++i)
         s->hud[i] = s->driver + word(m + s->driver + 2 * routines[i]) + 3;
 }
 
 void scene_block(SceneCapture *s, uc_engine *cpu, const uint8_t *m, uint32_t pc)
 {
-    if (s->driver) {
-        bool inside = pc - s->driver < 0x3000;
-        if (s->symbols && !inside) {
-            s->symbols = false;
-            set_tag(s, 0);
-        }
-        if (inside && !s->end)
-            for (int i = 0; i < 4; ++i)
-                if (pc == s->hud[i]) {
-                    s->symbols = true;
-                    set_tag(s, SCENE_HUD);
-                }
+    // Interrupts can leave the driver in the middle of a symbol.
+    if (s->symbols == pc) {
+        s->symbols = 0;
+        set_tag(s, 0);
     }
+    bool entry = s->driver && pc - s->driver < 0x3000 && !s->symbols && !s->end;
+    for (int i = 0; entry && i < SCENE_SYMBOLS; ++i)
+        if (pc == s->hud[i]) {
+            unsigned stack = addr(reg(cpu, UC_X86_REG_SS), reg(cpu, UC_X86_REG_SP));
+            s->symbols = addr(word(m + stack + 2), word(m + stack));
+            set_tag(s, SCENE_HUD);
+        }
     if (pc - CODE >= 0x10000)
         return;
     if (s->end == pc) {
@@ -291,6 +396,9 @@ void scene_block(SceneCapture *s, uc_engine *cpu, const uint8_t *m, uint32_t pc)
     case 0x1d26: // Distant object
     case 0x1d6e: // Object
     case 0x91b4: // Terrain tile
+    case 0x1f01: // Distant object as a single pixel
+    case 0x7389: // Sprite of a fixed size
+    case 0x7618: // Sprite scaled by distance
         break;
     default:
         return;
@@ -325,6 +433,19 @@ void scene_block(SceneCapture *s, uc_engine *cpu, const uint8_t *m, uint32_t pc)
         break;
     case 0xa257:
         owned(s, cpu, m);
+        break;
+    case 0x1f01:
+        if (!s->end) {
+            dot(s, cpu, m);
+            owned(s, cpu, m);
+        }
+        break;
+    case 0x7389:
+    case 0x7618:
+        if (!s->end) {
+            sprite(s, cpu, m, pc == CODE + 0x7618);
+            owned(s, cpu, m);
+        }
         break;
     case 0x97d3:
         if (!s->end && s->captured) {

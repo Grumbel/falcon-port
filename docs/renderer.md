@@ -19,6 +19,9 @@ Workspace offsets are in segment `731e`.
 | `a0ce` | Polygon, for terrain and models alike. DS:SI points to the count followed by references into the transformed points at workspace `441e`. The byte at CS:7a enables culling, CS:7b the 8×8 fill mask at CS:50. CS:6a has the final color. |
 | `a257` | A polygon that survived culling and clipping, including its outline. |
 | `9790`, `97d3` | Connected lines and one visible segment. |
+| `7389` | Bitmap of a fixed size. The sun is an object seven million units away. |
+| `7618` | Bitmap that scales with the distance, for smoke and explosions. |
+| `1f01` | Distant object as a single pixel. SI has the color. |
 
 The viewport is at CS:0c–12, the center at CS:14 and CS:16. The focal
 length is the word at CS:1a minus two. The nine words at workspace
@@ -38,6 +41,13 @@ or -size/16 if negative, and flag 80h at +24h selects 16. Terrain uses
 size world units. Both are multiplied by two to the power of CS:26.
 Workspace `3838` rotates the model to world axes unless CS:7d is set.
 
+Bitmaps start at ES:SI with the offset of the center as two words, a
+flag for packed pixels, the transparent color, the largest size in
+pixels, the width in bytes, the height and 16 colors for the packed
+format. With size +20h of the object, a pixel measures size/512 units,
+times two to the power of CS:26. The regular view keeps the guest's
+limit on the size. The panorama ignores it, so explosions keep growing.
+
 ## Compositing
 
 While the guest is inside one of the drawing routines, every VGA write
@@ -49,7 +59,7 @@ A scene ends when the guest changes the display address.
 visible page among the last four. It draws the commands in the guest's
 order without a depth buffer, then covers them with all pixels that lack
 the mark. Drawing code unknown to the capture thus shows up as original
-pixels in the right place. This includes explosion and smoke sprites.
+pixels in the right place.
 
 The original fills at least one pixel per row. Polygons thinner than a
 VGA pixel get an outline, so distant aircraft don't disappear. The
@@ -84,16 +94,27 @@ both eyes in [vr.c](../src/vr.c). Without a panorama it shows the page
 on a screen two meters away.
 
 The origin and heading of OpenXR's local space match the guest's camera.
-Pause moves them to the current head until the runtime recenters. Lines and text that the
-guest draws over the world through the VGA driver get mark 255. These
-HUD symbols are drawn 500 m away and stay on their targets when the head
-moves. The remaining pixels form the cockpit at 0.8 m. Both follow the
-rays of the original camera, which cover 53 degrees.
+Pause moves them to the current head until the runtime recenters.
+
+Seven routines of the VGA driver draw the lines, text, tracers and the
+seeker circle of the HUD. Their pixels get mark 255 where they cover the
+world. On the frame, instruments and message boxes they stay part of
+those. The mark lasts until the routine returns, since an interrupt can
+leave the driver in the middle of a symbol. The HUD is drawn 500 m away
+and stays on its targets when the head moves. The remaining pixels form
+the cockpit at 0.8 m. Both follow the rays of the original camera, which
+cover 53 degrees.
+
+Like on the real glass, symbols are only visible through the frame. A
+flood fill from the center of the view finds the opening on each page,
+and the shader follows the line of sight of each eye back to it. If the
+fill reaches the sides, as in views from outside, nothing is cut off.
+Leaning far to the side therefore hides part of the HUD.
 
 Known limits:
 
-- Explosion and smoke sprites are part of the page and thus appear at the
-  distance of the cockpit, only inside the original view.
+- Tracers have no position in space. They appear at the distance of the
+  HUD and only inside its frame.
 - The world moves at the frame rate of the guest. Only the head's motion
   is smooth.
 

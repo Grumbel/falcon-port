@@ -2,6 +2,7 @@
 #include "clock.h"
 #include "dos.h"
 #include "ems.h"
+#include "joystick.h"
 #include "replay.h"
 #include "mz.h"
 #include "vga.h"
@@ -52,6 +53,8 @@ typedef struct {
     Dos dos;
     Ems ems;
     Sound sound;
+    Joystick joystick;
+    SDL_Gamepad *gamepad; // Belongs to the main thread
     Replay replay;
     PlayerTrace player;
     uint64_t start_ms;
@@ -318,8 +321,7 @@ static uint32_t in_port(uc_engine *cpu, uint32_t port, int size, void *user)
     case 0x60:
         return h->scan;
     case 0x201:
-        return 0xff;
-
+        return joystick_read(&h->joystick);
     case 0x40:
         return (clock_ns() * 1193182 / 1000000000) & 255;
     case 0x220:
@@ -369,6 +371,9 @@ static void out_port(uc_engine *cpu, uint32_t port, int size, uint32_t value, vo
         } else
             h->pit_low = value;
         h->pit_high = !h->pit_high;
+        break;
+    case 0x201:
+        joystick_trigger(&h->joystick);
         break;
     default:
         sound_out(&h->sound, cpu, port, value, clock_ns());
@@ -514,6 +519,26 @@ static bool window_key(Host *h, const SDL_Event *e)
     return true;
 }
 
+/* Use one gamepad at a time. SDL only sends input from open ones. */
+static void gamepad_device(Host *h, const SDL_Event *e)
+{
+    if (e->type == SDL_EVENT_GAMEPAD_REMOVED && h->gamepad &&
+        e->gdevice.which == SDL_GetGamepadID(h->gamepad)) {
+        SDL_CloseGamepad(h->gamepad);
+        h->gamepad = NULL;
+    } else if (e->type != SDL_EVENT_GAMEPAD_ADDED)
+        return;
+    if (h->gamepad)
+        return;
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&count);
+    for (int i = 0; i < count && !h->gamepad; i++)
+        h->gamepad = SDL_OpenGamepad(ids[i]);
+    SDL_free(ids);
+    if (h->gamepad && h->dos.trace)
+        fprintf(stderr, "gamepad %s\n", SDL_GetGamepadName(h->gamepad));
+}
+
 static void guest_event(Host *h, const SDL_Event *event)
 {
     SDL_Event e = *event;
@@ -521,6 +546,7 @@ static void guest_event(Host *h, const SDL_Event *event)
         stop(h, 0);
         return;
     }
+    joystick_event(&h->joystick, &e);
     if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) {
         if (h->dos.trace)
             fprintf(stderr, "key sc %x repeat %x\n", e.key.scancode, e.key.repeat);
@@ -593,9 +619,11 @@ static void events(Host *h)
         SDL_UnlockMutex(s->lock);
         return;
     }
-    while (!h->done && SDL_PollEvent(&e))
+    while (!h->done && SDL_PollEvent(&e)) {
+        gamepad_device(h, &e);
         if (!window_key(h, &e))
             guest_event(h, &e);
+    }
 }
 
 /* Lets the main thread save the picture for the left eye. */
@@ -618,6 +646,7 @@ static void poll(Host *h, uc_engine *cpu, uint64_t pc)
     if (now >= h->next_frame) {
         sound_flush(&h->sound, now);
         events(h);
+        joystick_update(&h->joystick, now);
         if (h->done)
             return;
         // Nobody watches a virtual clock.
@@ -831,11 +860,27 @@ static void take_frame(Host *h)
     SDL_UnlockMutex(s->lock);
 }
 
+/* A stick moves far more often than the emulation looks at it. */
+static bool merge_axis(Shared *s, const SDL_Event *e)
+{
+    if (e->type != SDL_EVENT_GAMEPAD_AXIS_MOTION)
+        return false;
+    for (unsigned i = s->event_read; i != s->event_write; i++) {
+        SDL_Event *old = &s->events[i % SDL_arraysize(s->events)];
+        if (old->type == e->type && old->gaxis.axis == e->gaxis.axis) {
+            *old = *e;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void forward_events(Host *h)
 {
     Shared *s = &h->shared;
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
+        gamepad_device(h, &e);
         if (window_key(h, &e))
             continue;
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_PAUSE) {
@@ -861,12 +906,19 @@ static void forward_events(Host *h)
         case SDL_EVENT_KEY_UP:
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
+        case SDL_EVENT_GAMEPAD_ADDED:
+        case SDL_EVENT_GAMEPAD_REMOVED:
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
             break;
         default:
             continue;
         }
         SDL_LockMutex(s->lock);
-        if (s->event_write - s->event_read < SDL_arraysize(s->events))
+        if (merge_axis(s, &e))
+            ; // Replaced the position in the queue.
+        else if (s->event_write - s->event_read < SDL_arraysize(s->events))
             s->events[s->event_write++ % SDL_arraysize(s->events)] = e;
         else if (e.type == SDL_EVENT_QUIT) // Never lose this one.
             s->events[(s->event_write - 1) % SDL_arraysize(s->events)] = e;
@@ -1006,6 +1058,11 @@ static int run(Host *h, const char *dir, const char *saves)
         fprintf(stderr, "VR: %s\n", SDL_GetError());
         return 1;
     }
+    if (h->in_vr) // The headset does not need the window in front.
+        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    // A replay brings its own input.
+    if (!h->replay.file && !SDL_InitSubSystem(SDL_INIT_GAMEPAD))
+        fprintf(stderr, "No gamepads: %s\n", SDL_GetError());
     scene_init(&h->scene, &h->vga.tag);
     if (h->wide && !(h->panorama = panorama_create())) {
         fprintf(stderr, "Cannot set up the panorama\n");
@@ -1149,6 +1206,7 @@ int main(int argc, char **argv)
         native_quit();
         SDL_GL_DestroyContext(h.gl);
     }
+    SDL_CloseGamepad(h.gamepad);
     SDL_DestroyTexture(h.texture);
     SDL_DestroyRenderer(h.renderer);
     SDL_DestroyWindow(h.window);

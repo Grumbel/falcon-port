@@ -2,7 +2,8 @@
 
 The Linux host runs the original 16-bit `FALCONCD.EXE` in Unicorn.
 C code handles DOS and BIOS calls, timers, expanded memory, VGA and
-sound hardware. SDL3 plays audio and handles the keyboard and mouse.
+sound hardware. SDL3 plays audio and handles the keyboard, mouse and
+gamepad.
 The flight model and game logic run in the original executable. OpenGL
 draws the 3D world at the resolution of the window, behind the original
 cockpit and HUD pixels.
@@ -45,6 +46,36 @@ The host reads the game directory as drive C and the ISO 9660 image
 installation, keeping changes separate from the original files. Use
 `--saves DIR` for another location.
 
+## Gamepad
+
+The game sees a gamepad as a CH FlightStick Pro with rudder pedals.
+Connect it before you open **System Setup** and select **CH PROSTICK**
+under **Flight Control**. Without a gamepad the game reports
+**UNDETECTED**.
+
+| Gamepad | Falcon |
+| --- | --- |
+| Left stick | Stick |
+| Right stick left / right | Rudder |
+| Right / left trigger | Advance / pull back the throttle, which stays where you leave it |
+| A / B | Fire / select weapon |
+| X / Y | Speed brakes / switch between air-to-air and air-to-ground |
+| D-pad | Forward, left, right and padlock (down) view |
+
+A to Y are named by their position on an Xbox controller. The game
+calibrates the stick before the first flight. Follow the prompts, press
+Y to activate the throttle and the rudder, then S to save the result as
+the default. To calibrate the throttle, hold the right trigger for one
+second and the left one for two.
+
+- Full throttle engages the afterburner. Pulling it all the way back
+  stops the engine. Advance it a little and press + to start again.
+- If you decline the throttle, the + and - keys control it instead.
+- Like the real stick, it sends one button at a time. The D-pad wins
+  over the buttons, and the latest button over earlier ones.
+- Avoid **THRUSTMSTR**, which expects a different hat and has no
+  throttle.
+
 ## Virtual reality
 
 Start the OpenXR runtime, such as SteamVR or Monado, then run
@@ -58,7 +89,7 @@ Pause overrides this with your current head position and heading. The world
 surrounds you at its real scale, with the cockpit in front and the HUD
 focused in the distance. Menus appear on a flat screen, and so does the
 flight while Scroll Lock selects the original graphics. Keyboard and
-mouse work as usual. The window mirrors the left eye. If the runtime
+mouse work as usual, and so does a gamepad. The window mirrors the left eye. If the runtime
 quits, the game continues in the window.
 
 SteamVR needs X11 or XWayland. Under Wayland, set
@@ -158,7 +189,8 @@ isolation without game data. The Unicorn patch lets Falcon handle
 successive divide overflows in its projection calculations. A separate
 viewer check decodes synthetic models, rejects invalid references and
 renders a triangle with software Mesa under both graphics profiles.
-Another check composites a synthetic scene with VGA pixels.
+Another check composites a synthetic scene with VGA pixels, and one
+measures the joystick like the game does.
 
 With the game installed, capture an Instant Action frame headlessly.
 
@@ -168,7 +200,9 @@ SDL_VIDEO_DRIVER=dummy SDL_AUDIO_DRIVER=dummy nix run . -- \
 ```
 
 Replay timestamps start at launch, in milliseconds. Mouse coordinates
-use 320×200 game pixels. To synchronize input with loading, put
+use 320×200 game pixels. `500 axis leftx -32768` moves a gamepad axis and
+`500 down pad-a` presses a button, with the names of SDL. Replays ignore
+connected gamepads. To synchronize input with loading, put
 `after-open COCKPIT` on a separate line before the next event. Times
 then start from the next successful DOS open of that file. Use uppercase
 paths without a drive letter and with forward slashes.
@@ -189,8 +223,8 @@ The intro, command center and Instant Action have been tested on x86-64
 Linux. The audio code uses Nuked OPL3 for FM synthesis and SDL streams
 for Sound Blaster samples. FM music has been captured through SDL's
 disk driver. Digitized speech and full campaigns still need testing.
-Joystick input, multiplayer, Roland MIDI and PC speaker emulation are
-unsupported. VR still needs testing on a real headset.
+Multiplayer, Roland MIDI and PC speaker emulation are unsupported. VR
+still needs testing on a real headset.
 
 ## Get the game files
 

@@ -73,6 +73,15 @@
             ./test-native
             touch "$out"
           '';
+          joystick = pkgs.runCommandCC "falcon-joystick-test" {
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.sdl3 ];
+          } ''
+            "$CC" -std=c17 -Wall -Wextra -UNDEBUG $(pkg-config --cflags sdl3) -I${./src} \
+              ${./tests/joystick.c} ${./src/joystick.c} $(pkg-config --libs sdl3) -o test-joystick
+            ./test-joystick
+            touch "$out"
+          '';
           host = pkgs.runCommand "falcon-host-test" {
             nativeBuildInputs = [ packages.falcon-sdl3 pkgs.cdrkit pkgs.nasm pkgs.imagemagick ];
           } ''
@@ -122,7 +131,7 @@
               runHook preBuild
               "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 epoxy openxr x11 unicorn) \
                 -I${opl3} -o falcon-sdl3 ${opl3}/opl3.c \
-                main.c cpu.c native.c panorama.c vr.c scene.c glutil.c clock.c replay.c player_trace.c dos.c ems.c mz.c vga.c sound.c \
+                main.c cpu.c native.c panorama.c vr.c scene.c glutil.c clock.c joystick.c replay.c player_trace.c dos.c ems.c mz.c vga.c sound.c \
                 $(pkg-config --libs sdl3 epoxy openxr x11 unicorn) -lm
               runHook postBuild
             '';

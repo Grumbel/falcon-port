@@ -43,6 +43,19 @@ bool replay_next(Replay *r, SDL_Window *target)
             r->event.motion.y = box.y + (y + 0.5f) * box.h / 200;
             return true;
         }
+        if (!strcmp(command, "axis")) {
+            int value;
+            if (sscanf(line, "%*u %*s %63s %d %c", arg, &value, &extra) != 2 ||
+                value < SDL_JOYSTICK_AXIS_MIN || value > SDL_JOYSTICK_AXIS_MAX)
+                goto invalid;
+            SDL_GamepadAxis axis = SDL_GetGamepadAxisFromString(arg);
+            if (axis == SDL_GAMEPAD_AXIS_INVALID)
+                goto invalid;
+            r->event.gaxis.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+            r->event.gaxis.axis = axis;
+            r->event.gaxis.value = value;
+            return true;
+        }
         bool down = !strcmp(command, "down");
         if (!down && strcmp(command, "up"))
             goto invalid;
@@ -53,6 +66,14 @@ bool replay_next(Replay *r, SDL_Window *target)
             r->event.button.windowID = window;
             r->event.button.button = arg[5] == '1' ? SDL_BUTTON_LEFT : SDL_BUTTON_RIGHT;
             r->event.button.down = down;
+        } else if (!strncmp(arg, "pad-", 4)) {
+            SDL_GamepadButton button = SDL_GetGamepadButtonFromString(arg + 4);
+            if (button == SDL_GAMEPAD_BUTTON_INVALID)
+                goto invalid;
+            r->event.gbutton.type =
+                down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+            r->event.gbutton.button = button;
+            r->event.gbutton.down = down;
         } else {
             SDL_Scancode sc = SDL_GetScancodeFromName(arg);
             if (!sc)

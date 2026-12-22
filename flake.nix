@@ -68,7 +68,7 @@
             __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
           } ''
             "$CC" -std=c17 -Wall -Wextra -UNDEBUG $(pkg-config --cflags sdl3 epoxy unicorn) -I${./src} \
-              ${./tests/native.c} ${./src}/{native,glutil,scene,vga}.c \
+              ${./tests/native.c} ${./src}/{native,glutil,scene,vga,panorama,cpu,ems}.c \
               $(pkg-config --libs sdl3 epoxy unicorn) -lm -o test-native
             ./test-native
             touch "$out"
@@ -122,7 +122,7 @@
               runHook preBuild
               "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 epoxy unicorn) \
                 -I${opl3} -o falcon-sdl3 ${opl3}/opl3.c \
-                main.c native.c scene.c glutil.c clock.c replay.c player_trace.c dos.c ems.c mz.c vga.c sound.c \
+                main.c cpu.c native.c panorama.c scene.c glutil.c clock.c replay.c player_trace.c dos.c ems.c mz.c vga.c sound.c \
                 $(pkg-config --libs sdl3 epoxy unicorn) -lm
               runHook postBuild
             '';

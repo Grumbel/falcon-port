@@ -51,8 +51,8 @@ int main(void)
     Scene *scene = &capture.history[1];
     scene->id = 7;
     scene->view_count = 1;
-    scene->views[0] = (SceneView){0, 0, 319, 149, 160, 100, 318};
-    scene->horizon[0] = (SceneHorizon){{0, 1, 0}, 1, 2, false};
+    scene->views[0] = (SceneView){0, 0, 319, 149, 160, 100, 318, {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+    scene->horizon[0] = (SceneHorizon){1, 2, false};
     const ScenePoint square[] = {{-10, -10, 100}, {10, -10, 100}, {10, 10, 100}, {-10, 10, 100}};
     for (int i = 0; i < 4; ++i) {
         scene->points[i] = square[i];

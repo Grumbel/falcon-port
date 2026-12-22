@@ -9,11 +9,16 @@ typedef struct {
     float x, y, z;
 } ScenePoint;
 
+/* World axes point east, down and north, in half feet. Points are
+   relative to the camera, so they are exact near the viewer. */
+#define SCENE_METERS 0.1524f
+
 /* The viewport and projection of a run of commands. Screen units are
    VGA pixels, camera space has X right, Y down and Z forward. */
 typedef struct {
     int left, top, right, bottom; // Inclusive
     float cx, cy, focal;
+    float camera[3][3]; // World axis to camera axis
 } SceneView;
 
 enum { SCENE_HORIZON, SCENE_POLYGON, SCENE_LINE };
@@ -26,7 +31,6 @@ typedef struct {
 } SceneCommand;
 
 typedef struct {
-    ScenePoint down; // Unit vector in camera space
     uint8_t sky, ground;
     bool haze;
 } SceneHorizon;
@@ -43,6 +47,13 @@ typedef struct {
     ScenePoint points[SCENE_POINTS];
 } Scene;
 
+/* Where the guest placed the mesh it is about to draw. */
+typedef struct {
+    bool valid, terrain;
+    unsigned segment, address; // Of the instance
+    float offset[3];           // World units
+} SceneObject;
+
 /* Read-only observer of the 3D code in FALCONCD.EXE. While the guest
    draws something captured here, tag holds the id of the scene.
    Otherwise it is zero. */
@@ -51,11 +62,15 @@ typedef struct {
     unsigned current;
     uint8_t tag, *vga_tag;
     bool checked, supported, flipped, captured;
-    uint32_t end; // Block that ends the current draw
+    SceneObject object;
+    float widen_x, widen_y; // Undo a squeezed camera matrix, normally 1
+    uint32_t end;           // Block that ends the current draw
 } SceneCapture;
 
 void scene_init(SceneCapture *s, uint8_t *vga_tag);
 void scene_block(SceneCapture *s, uc_engine *cpu, const uint8_t *mem, uint32_t pc);
 /* The guest selected another display page. */
 void scene_flip(SceneCapture *s);
+/* The scene to which the next command will go. */
+uint8_t scene_next(const SceneCapture *s);
 const Scene *scene_find(const SceneCapture *s, uint8_t id);

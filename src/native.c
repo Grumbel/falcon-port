@@ -21,17 +21,17 @@ static Vertex vertices[VERTICES];
 static unsigned vertex_count;
 static int page_height;
 
-/* Camera space to clip space, the same linear map the guest applies
-   before dividing by Z. No depth buffer: the guest sorts its objects. */
+/* World axes to clip space. No depth buffer: the guest sorts its objects. */
 static const char flat_vertex[] =
     "INPUT vec3 a; INPUT vec3 b; INPUT vec2 corner; INPUT vec2 paint;\n"
-    "uniform mat4 projection; uniform vec2 pixel;\n"
+    "uniform mat4 projection; uniform vec2 pixel; uniform vec2 heading; out float "
+    "gl_ClipDistance[2];\n"
     "flat OUTPUT int color; flat OUTPUT float alpha;\n"
     "void main(){\n"
-    " vec4 p=projection*vec4(a,1.0);\n"
+    " vec4 p=projection*vec4(a,1.0); vec3 at=a;\n"
     " if(corner.x!=0.0){\n"
     "  vec4 q=projection*vec4(b,1.0);\n"
-    "  if(p.w<1.0&&q.w>1.0) p=mix(p,q,(1.0-p.w)/(q.w-p.w));\n"
+    "  if(p.w<1.0&&q.w>1.0){ float t=(1.0-p.w)/(q.w-p.w); p=mix(p,q,t); at=mix(a,b,t); }\n"
     "  else if(q.w<1.0&&p.w>1.0) q=mix(q,p,(1.0-q.w)/(p.w-q.w));\n"
     "  if(p.w>=1.0&&q.w>=1.0){\n"
     "   vec2 d=(q.xy/q.w-p.xy/p.w)/pixel;\n"
@@ -39,6 +39,9 @@ static const char flat_vertex[] =
     "   p.xy+=(corner.x*vec2(-d.y,d.x)-corner.y*d)*pixel*p.w;\n"
     "  }\n"
     " }\n"
+    // Limits a panorama face to a quarter turn, with some overlap
+    " float ahead=1.002*dot(at.xz,heading), right=dot(at.xz,vec2(heading.y,-heading.x));\n"
+    " gl_ClipDistance[0]=ahead-right; gl_ClipDistance[1]=ahead+right;\n"
     " gl_Position=p; color=int(paint.x+0.5); alpha=paint.y;\n"
     "}\n";
 static const char flat_fragment[] =
@@ -53,11 +56,11 @@ static const char quad_vertex[] = "OUTPUT vec2 pos;\n"
    pixels below. Both are at a focal length of 318. */
 static const char horizon_fragment[] =
     "in vec2 pos; out vec4 result; uniform sampler2D palette;\n"
-    "uniform mat4 unproject; uniform vec3 down; uniform vec2 colors; uniform bool haze;\n"
+    "uniform mat3 unproject; uniform vec3 down; uniform vec2 colors; uniform bool haze;\n"
     "vec3 ramp(float c){ return mix(texelFetch(palette,ivec2(int(c),0),0),\n"
     "  texelFetch(palette,ivec2(min(int(c)+1,255),0),0),fract(c)).rgb; }\n"
     "void main(){\n"
-    " vec3 dir=(unproject*vec4(pos*2.0-1.0,0.0,1.0)).xyz;\n"
+    " vec3 dir=unproject*vec3(pos*2.0-1.0,1.0);\n"
     " float up=-dot(normalize(dir),down);\n"
     " up/=sqrt(max(1.0-up*up,1e-6));\n"
     " float above=up/0.0533, below=-up/0.0267, c=up>0.0?colors.x:colors.y;\n"
@@ -211,19 +214,27 @@ static void line(const ScenePoint *p, unsigned count, const SceneCommand *c)
 }
 
 /* The guest fills at least one pixel per row, which keeps edge-on wings
-   and distant aircraft visible. */
+   and distant aircraft visible. Compares the angles seen by the viewer
+   with those of a VGA pixel. */
 static bool thin(const ScenePoint *p, unsigned n, float focal)
 {
-    float area = 0, longest = 0;
+    float normal[3] = {0}, longest = 0, distance = 1e30f;
     for (unsigned i = 0; i < n; ++i) {
         const ScenePoint *a = &p[i], *b = &p[(i + 1) % n];
-        if (a->z < 1 || b->z < 1)
-            return false;
-        float ax = a->x / a->z, ay = a->y / a->z, bx = b->x / b->z, by = b->y / b->z;
-        area += ax * by - bx * ay;
-        longest = fmaxf(longest, hypotf(bx - ax, by - ay));
+        // Sum of cone sides, whose length is twice the area seen from the origin
+        normal[0] += a->y * b->z - a->z * b->y;
+        normal[1] += a->z * b->x - a->x * b->z;
+        normal[2] += a->x * b->y - a->y * b->x;
+        float dx = b->x - a->x, dy = b->y - a->y, dz = b->z - a->z;
+        longest = fmaxf(longest, dx * dx + dy * dy + dz * dz);
+        distance = fminf(distance, a->x * a->x + a->y * a->y + a->z * a->z);
     }
-    return fabsf(area) * focal < longest;
+    distance = sqrtf(distance);
+    longest = sqrtf(longest);
+    // The part of the area facing the viewer
+    float facing = fabsf(normal[0] * p->x + normal[1] * p->y + normal[2] * p->z) /
+                   fmaxf(1e-6f, sqrtf(p->x * p->x + p->y * p->y + p->z * p->z));
+    return facing * focal < longest * distance || longest * focal < distance;
 }
 
 static void polygon(const ScenePoint *p, const SceneCommand *c, float focal)
@@ -254,41 +265,98 @@ static void flush(void)
     vertex_count = 0;
 }
 
-static void set_view(const SceneView *view, NativeArea area)
+void matrix_multiply(const float a[16], const float b[16], float out[16])
+{
+    for (int i = 0; i < 16; ++i) {
+        out[i] = 0;
+        for (int j = 0; j < 4; ++j)
+            out[i] += a[j * 4 + i % 4] * b[i / 4 * 4 + j];
+    }
+}
+
+void matrix_look(float yaw, float pitch, float out[16])
+{
+    const float degree = 3.14159265f / 180;
+    float c = cosf(yaw * degree), s = sinf(yaw * degree);
+    float d = cosf(pitch * degree), t = sinf(pitch * degree);
+    const float m[] = {c, t * s, d * s, 0, 0, d, -t, 0, -s, t * c, d * c, 0, 0, 0, 0, 1};
+    memcpy(out, m, sizeof m);
+}
+
+/* World axes to the guest's camera */
+static void turn(const float camera[3][3], const float clip[16], float out[16])
+{
+    float m[16] = {[15] = 1};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            m[4 * i + j] = camera[i][j];
+    matrix_multiply(clip, m, out);
+}
+
+void native_camera(const SceneView *view, float out[16])
 {
     /* VGA pixel edges to the area. Pixel centers are at +0.5. */
     float sx = 2.f / VGA_WIDTH, sy = 2.f / page_height, near = 1;
     float x = (view->cx + .5f) * sx - 1, y = 1 - (view->cy + .5f) * sy;
-    const float projection[] = {
-        view->focal * sx, 0, 0, 0, 0, -view->focal * sy, 0, 0, x, y, 1, 1, 0, 0, -2 * near, 0};
-    const float unproject[] = {1 / (view->focal * sx),
-                               0,
-                               0,
-                               0,
-                               0,
-                               -1 / (view->focal * sy),
-                               0,
-                               0,
-                               0,
-                               0,
-                               0,
-                               0,
-                               -x / (view->focal * sx),
-                               y / (view->focal * sy),
-                               1,
-                               1};
-    glUseProgram(horizon_program);
-    glUniformMatrix4fv(glGetUniformLocation(horizon_program, "unproject"), 1, GL_FALSE, unproject);
+    const float m[] = {view->focal * sx, 0, 0, 0, 0, -view->focal * sy, 0, 0, x, y, 1, 1, 0, 0,
+                       -2 * near,        0};
+    memcpy(out, m, sizeof m);
+}
+
+/* Rays through the clip space plane W = 1 */
+static void unproject(const float m[16], float out[9])
+{
+    // Rows X, Y and W of the rotation, projection and skew
+    float a[3][3];
+    for (int i = 0; i < 3; ++i) {
+        a[0][i] = m[4 * i];
+        a[1][i] = m[4 * i + 1];
+        a[2][i] = m[4 * i + 3];
+    }
+    float cofactor[3][3], det = 0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            int i1 = (i + 1) % 3, i2 = (i + 2) % 3, j1 = (j + 1) % 3, j2 = (j + 2) % 3;
+            cofactor[i][j] = a[i1][j1] * a[i2][j2] - a[i1][j2] * a[i2][j1];
+        }
+    for (int i = 0; i < 3; ++i)
+        det += a[0][i] * cofactor[0][i];
+    for (int i = 0; i < 9; ++i)
+        out[i] = cofactor[i / 3][i % 3] / det;
+}
+
+static void set_projection(const float clip[16], float focal)
+{
     glUseProgram(flat_program);
-    glUniformMatrix4fv(glGetUniformLocation(flat_program, "projection"), 1, GL_FALSE, projection);
-    // Half the width of a VGA pixel in clip space, a little less for crisper lines
-    glUniform2f(glGetUniformLocation(flat_program, "pixel"), .4f * sx, .4f * sy);
-    int left = area.width * view->left / VGA_WIDTH;
-    int right = area.width * (view->right + 1) / VGA_WIDTH;
-    int top = area.height * view->top / page_height;
-    int bottom = area.height * (view->bottom + 1) / page_height;
-    glScissor(area.x + left, area.y + area.height - bottom, right > left ? right - left : 0,
-              bottom > top ? bottom - top : 0);
+    glUniformMatrix4fv(glGetUniformLocation(flat_program, "projection"), 1, GL_FALSE, clip);
+    /* Half the width of a VGA pixel in clip space, a little less for
+       crisper lines. The rows are scaled by the projection only. */
+    float x = sqrtf(clip[0] * clip[0] + clip[4] * clip[4] + clip[8] * clip[8]);
+    float y = sqrtf(clip[1] * clip[1] + clip[5] * clip[5] + clip[9] * clip[9]);
+    glUniform2f(glGetUniformLocation(flat_program, "pixel"), .4f * x / focal, .4f * y / focal);
+}
+
+static void draw_horizon(const SceneHorizon *h, const float clip[16])
+{
+    float rays[9];
+    unproject(clip, rays);
+    glUseProgram(horizon_program);
+    glUniformMatrix3fv(glGetUniformLocation(horizon_program, "unproject"), 1, GL_FALSE, rays);
+    glUniform3f(glGetUniformLocation(horizon_program, "down"), 0, 1, 0);
+    glUniform2f(glGetUniformLocation(horizon_program, "colors"), h->sky, h->ground);
+    glUniform1i(glGetUniformLocation(horizon_program, "haze"), h->haze);
+    glBindVertexArray(empty_vao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static void append_command(const Scene *scene, const SceneCommand *c)
+{
+    if (vertex_count > VERTICES - 1024)
+        flush();
+    if (c->kind == SCENE_POLYGON)
+        polygon(scene->points + c->first, c, scene->views[c->view].focal);
+    else if (c->kind == SCENE_LINE)
+        line(scene->points + c->first, c->count, c);
 }
 
 void native_scene(const Scene *scene, NativeArea area)
@@ -296,33 +364,63 @@ void native_scene(const Scene *scene, NativeArea area)
     glViewport(area.x, area.y, area.width, area.height);
     glEnable(GL_SCISSOR_TEST);
     glEnable(GL_BLEND);
-    int view = -1;
+    int current = -1;
+    float clip[16];
     for (unsigned i = 0; i < scene->command_count; ++i) {
         const SceneCommand *c = &scene->commands[i];
-        if (c->view != view || vertex_count > VERTICES - 1024) {
+        if (c->view != current) {
             flush();
-            view = c->view;
-            set_view(&scene->views[view], area);
+            current = c->view;
+            const SceneView *view = &scene->views[current];
+            float projection[16];
+            native_camera(view, projection);
+            turn(view->camera, projection, clip);
+            set_projection(clip, view->focal);
+            int left = area.width * view->left / VGA_WIDTH;
+            int right = area.width * (view->right + 1) / VGA_WIDTH;
+            int top = area.height * view->top / page_height;
+            int bottom = area.height * (view->bottom + 1) / page_height;
+            glScissor(area.x + left, area.y + area.height - bottom, right > left ? right - left : 0,
+                      bottom > top ? bottom - top : 0);
         }
-        if (c->kind == SCENE_POLYGON)
-            polygon(scene->points + c->first, c, scene->views[view].focal);
-        else if (c->kind == SCENE_LINE)
-            line(scene->points + c->first, c->count, c);
-        else {
+        if (c->kind == SCENE_HORIZON) {
             flush();
-            const SceneHorizon *h = &scene->horizon[view];
-            glUseProgram(horizon_program);
-            glUniform3f(glGetUniformLocation(horizon_program, "down"), h->down.x, h->down.y,
-                        h->down.z);
-            glUniform2f(glGetUniformLocation(horizon_program, "colors"), h->sky, h->ground);
-            glUniform1i(glGetUniformLocation(horizon_program, "haze"), h->haze);
-            glBindVertexArray(empty_vao);
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        }
+            draw_horizon(&scene->horizon[current], clip);
+        } else
+            append_command(scene, c);
     }
     flush();
     glDisable(GL_BLEND);
     glDisable(GL_SCISSOR_TEST);
+}
+
+void native_panorama(const Panorama *p, const float clip[16])
+{
+    const Scene *front = p->scene[0];
+    if (!front->view_count)
+        return;
+    float all[16];
+    turn(p->camera, clip, all);
+    draw_horizon(&front->horizon[0], all);
+    glEnable(GL_BLEND);
+    glEnable(GL_CLIP_DISTANCE0);
+    glEnable(GL_CLIP_DISTANCE1);
+    for (int i = 0; i < PANORAMA_FACES; ++i) {
+        const Scene *scene = p->scene[i];
+        if (!scene->view_count)
+            continue;
+        const SceneView *view = &scene->views[0];
+        set_projection(all, view->focal);
+        // Horizontal components of the direction ahead
+        glUniform2f(glGetUniformLocation(flat_program, "heading"), view->camera[0][2],
+                    view->camera[2][2]);
+        for (unsigned j = 0; j < scene->command_count; ++j)
+            append_command(scene, &scene->commands[j]);
+        flush();
+    }
+    glDisable(GL_CLIP_DISTANCE0);
+    glDisable(GL_CLIP_DISTANCE1);
+    glDisable(GL_BLEND);
 }
 
 void native_overlay(const Scene *scene, NativeArea area)

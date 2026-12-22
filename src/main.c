@@ -9,6 +9,8 @@
 #include "keyboard.h"
 #include "player_trace.h"
 #include "native.h"
+#include "panorama.h"
+#include "cpu.h"
 #include <SDL3/SDL.h>
 #include <epoxy/gl.h>
 #include <stdlib.h>
@@ -30,11 +32,13 @@ typedef struct {
     PlayerTrace player;
     uint64_t start_ms;
     SceneCapture scene;
+    PanoramaCapture *panorama;
+    float look[2]; // Yaw and pitch in degrees to test the panorama
     SDL_Window *window;
     int width, height;
     SDL_GLContext gl;       // Native 3D graphics
     SDL_Renderer *renderer; // Original pixels only, without OpenGL
-    bool classic;
+    bool classic, wide;
     SDL_Texture *texture;
     int page_height;
     Vga vga;
@@ -298,8 +302,11 @@ static void out_port(uc_engine *cpu, uint32_t port, int size, uint32_t value, vo
     if (port >= 0x3c0 && port <= 0x3df) {
         for (int i = 0; i < size; i++)
             vga_out(&h->vga, port + i, value >> (8 * i));
-        if (port + size > 0x3d5 && port <= 0x3d5 && (h->vga.index[2] & ~1) == 0x0c)
+        if (port + size > 0x3d5 && port <= 0x3d5 && (h->vga.index[2] & ~1) == 0x0c) {
+            if (h->panorama)
+                panorama_show(h->panorama, h->scene.history[h->scene.current].id);
             scene_flip(&h->scene);
+        }
         return;
     }
 
@@ -361,9 +368,18 @@ static bool present_native(Host *h, const char *screenshot)
     const Scene *scene = native_update(&h->vga, &h->scene);
     if (h->classic)
         scene = NULL;
-    if (scene)
+    const Panorama *panorama = h->panorama ? panorama_acquire(h->panorama) : NULL;
+    if (scene && panorama) {
+        float camera[16], look[16], all[16];
+        native_camera(&scene->views[0], camera);
+        matrix_look(h->look[0], h->look[1], look);
+        matrix_multiply(camera, look, all);
+        glViewport(area.x, area.y, area.width, area.height);
+        native_panorama(panorama, all);
+    } else if (scene)
         native_scene(scene, area);
-    native_overlay(scene, area);
+    if (!panorama || !(h->look[0] || h->look[1]))
+        native_overlay(scene, area);
     if (screenshot && !save_window(screenshot, width, height))
         return false;
     GLenum e = glGetError();
@@ -593,57 +609,55 @@ static void block(uc_engine *cpu, uint64_t pc, uint32_t size, void *user)
     if (h->player.file)
         player_trace_block(&h->player, cpu, h->mem, h->vga.dac, pc);
     scene_block(&h->scene, cpu, h->mem, pc);
+    if (h->panorama && h->scene.supported)
+        panorama_block(h->panorama, cpu, h->mem, &h->ems, pc, scene_next(&h->scene));
 }
 
 static void enter_irq(Host *h)
 {
-    uint16_t ss, sp, cs;
-    uint32_t flags;
-    int ids[] = {UC_X86_REG_CS, UC_X86_REG_SP, UC_X86_REG_EFLAGS, UC_X86_REG_SS};
-    void *vals[] = {&cs, &sp, &flags, &ss};
-    uc_reg_read_batch(h->cpu, ids, vals, 4);
-    uint16_t frame[] = {flags, cs, h->resume - 16 * cs};
-    for (int i = 0; i < 3; i++) {
-        sp -= 2;
-        put(h->mem + addr(ss, sp), frame[i]);
+    if (h->irq != 256) {
+        h->resume = cpu_interrupt(h->cpu, h->mem, h->irq, h->resume);
+        h->irq = 0;
+        return;
     }
-    if (h->irq == 256) {
-        /* INT 33h function 0Ch calls a far procedure with the event in
-           registers. Build a PUSHA frame for the BIOS return stub. */
-        int regs[] = {UC_X86_REG_AX, UC_X86_REG_CX, UC_X86_REG_DX, UC_X86_REG_BX, UC_X86_REG_SP,
-                      UC_X86_REG_BP, UC_X86_REG_SI, UC_X86_REG_DI, UC_X86_REG_DS, UC_X86_REG_ES};
-        uint16_t old[SDL_arraysize(regs)];
-        void *saved[SDL_arraysize(regs)];
-        for (size_t i = 0; i < SDL_arraysize(regs); ++i)
-            saved[i] = &old[i];
-        uc_reg_read_batch(h->cpu, regs, saved, SDL_arraysize(regs));
-        for (size_t i = 0; i < SDL_arraysize(regs); ++i) {
-            sp -= 2;
-            put(h->mem + addr(ss, sp), old[i]);
-        }
-        old[0] = h->mouse_events;
-        old[1] = h->mouse_x;
-        old[2] = h->mouse_y;
-        old[3] = h->buttons;
-        old[6] = h->mouse_dx;
-        old[7] = h->mouse_dy;
-        uc_reg_write_batch(h->cpu, regs, saved, 4);
-        uc_reg_write_batch(h->cpu, regs + 6, saved + 6, 2);
-        h->mouse_events = 0;
-        sp -= 2;
-        put(h->mem + addr(ss, sp), 0xf000);
-        sp -= 2;
-        put(h->mem + addr(ss, sp), 0x100);
-        cs = h->mouse_cs;
-        h->resume = addr(cs, h->mouse_ip);
-    } else {
-        uint8_t *v = h->mem + h->irq * 4;
-        cs = word(v + 2);
-        h->resume = addr(cs, word(v));
-    }
-    flags &= ~0x300u;
-    uc_reg_write_batch(h->cpu, ids, vals, 3);
+    /* INT 33h function 0Ch calls a far procedure with the event in
+       registers. Point an unused vector at it, then build a PUSHA frame
+       for the BIOS return stub. */
+    uint8_t *vector = h->mem + 255 * 4;
+    uint16_t offset = word(vector), segment = word(vector + 2);
+    put(vector, h->mouse_ip);
+    put(vector + 2, h->mouse_cs);
+    h->resume = cpu_interrupt(h->cpu, h->mem, 255, h->resume);
+    put(vector, offset);
+    put(vector + 2, segment);
     h->irq = 0;
+    int regs[] = {UC_X86_REG_AX, UC_X86_REG_CX, UC_X86_REG_DX, UC_X86_REG_BX,
+                  UC_X86_REG_SP, UC_X86_REG_BP, UC_X86_REG_SI, UC_X86_REG_DI,
+                  UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS};
+    uint16_t old[SDL_arraysize(regs)];
+    void *saved[SDL_arraysize(regs)];
+    for (size_t i = 0; i < SDL_arraysize(regs); ++i)
+        saved[i] = &old[i];
+    uc_reg_read_batch(h->cpu, regs, saved, SDL_arraysize(regs));
+    uint16_t sp = old[4], ss = old[10];
+    for (int i = 0; i < 10; ++i) {
+        sp -= 2;
+        put(h->mem + addr(ss, sp), old[i]);
+    }
+    sp -= 2;
+    put(h->mem + addr(ss, sp), 0xf000);
+    sp -= 2;
+    put(h->mem + addr(ss, sp), 0x100);
+    old[0] = h->mouse_events;
+    old[1] = h->mouse_x;
+    old[2] = h->mouse_y;
+    old[3] = h->buttons;
+    old[4] = sp;
+    old[6] = h->mouse_dx;
+    old[7] = h->mouse_dy;
+    uc_reg_write_batch(h->cpu, regs, saved, 5);
+    uc_reg_write_batch(h->cpu, regs + 6, saved + 6, 2);
+    h->mouse_events = 0;
 }
 
 static int run(Host *h, const char *dir, const char *saves)
@@ -701,6 +715,10 @@ static int run(Host *h, const char *dir, const char *saves)
     if (!SDL_Init(SDL_INIT_VIDEO) || !open_window(h))
         goto sdl_error;
     scene_init(&h->scene, &h->vga.tag);
+    if (h->wide && !(h->panorama = panorama_create())) {
+        fprintf(stderr, "Cannot set up the panorama\n");
+        return 1;
+    }
     uc_engine *cpu = NULL;
     uc_err e = uc_open(UC_ARCH_X86, UC_MODE_16, &cpu);
     h->cpu = cpu;
@@ -770,6 +788,7 @@ int main(int argc, char **argv)
         "[GAME_DIRECTORY]\n"
         "Run Falcon 3.0 Gold from a GOG installation (default: local/Falcon Gold).\n"
         "Use --classic to start with the original 3D graphics. Scroll Lock switches.\n"
+        "Use --look YAW,PITCH to turn the camera in degrees, for testing.\n"
         "Use --saves to keep changes in another directory than falcon-saves in the game.\n"
         "Use --replay to send timed SDL events and --snapshot to save a VGA page.\n"
         "Use --screenshot to save the window. Repeat either in time order. The last one exits.\n"
@@ -801,7 +820,12 @@ int main(int argc, char **argv)
             clock_virtual = true;
         else if (!strcmp(arg, "--classic"))
             h.classic = true;
-        else if (!strcmp(arg, "--saves") && i < argc)
+        else if (!strcmp(arg, "--look") && i < argc) {
+            char extra;
+            if (sscanf(argv[i++], "%f,%f%c", &h.look[0], &h.look[1], &extra) != 2)
+                goto invalid;
+            h.wide = true;
+        } else if (!strcmp(arg, "--saves") && i < argc)
             saves = argv[i++];
         else if (!strcmp(arg, "--replay") && i < argc)
             replay = argv[i++];
@@ -835,6 +859,7 @@ int main(int argc, char **argv)
     }
     if (h.cpu)
         uc_close(h.cpu);
+    panorama_destroy(h.panorama);
     ems_close(&h.ems);
     free(h.mem);
     dos_close(&h.dos);

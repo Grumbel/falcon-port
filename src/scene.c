@@ -13,6 +13,7 @@ enum {
     WORK = 0x731e0,
     POINTS = 0x441e, // Transformed mesh points, 16 bytes each
     WORLD = 0x3820,  // World to camera rotation, Q15
+    MODEL = 0x3838,  // Object to world rotation
     OBJECT = 0x3850, // Object to camera rotation and translation
 };
 
@@ -32,6 +33,7 @@ void scene_init(SceneCapture *s, uint8_t *vga_tag)
 {
     memset(s, 0, sizeof *s);
     s->vga_tag = vga_tag;
+    s->widen_x = s->widen_y = 1;
 }
 
 static bool supported(const uint8_t *m)
@@ -45,6 +47,9 @@ static bool supported(const uint8_t *m)
         {0x9790, {0xad, 0x8b, 0xc8, 0xb8, 0x1e, 0x5d}},
         {0xa0ce, {0xad, 0x8b, 0xc8, 0x2e, 0x80, 0x3e}},
         {0xa257, {0x8b, 0xd9, 0xbf, 0x60, 0x63, 0x2e}},
+        {0x1d26, {0x1e, 0x06, 0x8c, 0xd8, 0x8e, 0xc0}},
+        {0x1d6e, {0x1e, 0x06, 0x8c, 0xd8, 0x8e, 0xc0}},
+        {0x91b4, {0x1e, 0x06, 0x2e, 0x8b, 0x0e, 0x26}},
     };
     for (size_t i = 0; i < sizeof known / sizeof *known; ++i)
         if (memcmp(m + CODE + known[i].addr, known[i].code, sizeof known[i].code))
@@ -57,29 +62,47 @@ static void set_tag(SceneCapture *s, uint8_t tag)
     s->tag = *s->vga_tag = tag;
 }
 
+uint8_t scene_next(const SceneCapture *s)
+{
+    uint8_t id = s->history[s->current].id;
+    if (id && !s->flipped)
+        return id;
+    return id == 255 ? 1 : id + 1;
+}
+
 static Scene *next_scene(SceneCapture *s)
 {
-    uint8_t id = s->history[s->current].id + 1;
+    uint8_t id = scene_next(s);
     s->current = (s->current + 1) % SCENE_HISTORY;
     Scene *scene = &s->history[s->current];
-    scene->id = id ? id : 1;
+    scene->id = id;
     scene->point_count = scene->command_count = scene->view_count = 0;
     s->flipped = false;
     return scene;
 }
 
-static SceneView read_view(const uint8_t *code)
+static SceneView read_view(const SceneCapture *s, const uint8_t *m)
 {
-    return (SceneView){sword(code + 0x0c),    sword(code + 0x0e), sword(code + 0x10),
-                       sword(code + 0x12),    sword(code + 0x14), sword(code + 0x16),
-                       sword(code + 0x1a) - 2};
+    const uint8_t *code = m + CODE, *matrix = m + WORK + WORLD;
+    SceneView v = {.left = sword(code + 0x0c),
+                   .top = sword(code + 0x0e),
+                   .right = sword(code + 0x10),
+                   .bottom = sword(code + 0x12),
+                   .cx = sword(code + 0x14),
+                   .cy = sword(code + 0x16),
+                   .focal = sword(code + 0x1a) - 2};
+    const float widen[3] = {s->widen_x, s->widen_y, 1};
+    for (int i = 0; i < 9; ++i)
+        v.camera[i / 3][i % 3] = sword(matrix + 2 * i) / 32767.f * widen[i % 3];
+    return v;
 }
 
 /* Returns null when the scene is full. The guest pixels remain untagged
    and stay visible. */
-static SceneCommand *command(Scene *scene, const uint8_t *m, unsigned kind, unsigned count)
+static SceneCommand *command(const SceneCapture *s, Scene *scene, const uint8_t *m, unsigned kind,
+                             unsigned count)
 {
-    SceneView view = read_view(m + CODE);
+    SceneView view = read_view(s, m);
     unsigned n = scene->view_count;
     if (!n || memcmp(&scene->views[n - 1], &view, sizeof view)) {
         if (n == SCENE_VIEWS)
@@ -99,27 +122,87 @@ static SceneCommand *command(Scene *scene, const uint8_t *m, unsigned kind, unsi
     return c;
 }
 
+/* Remember the position of an object or terrain tile. Both start with
+   32-bit coordinates north, east and up. */
+static void place(SceneCapture *s, uc_engine *cpu, const uint8_t *m, bool terrain)
+{
+    unsigned instance = addr(reg(cpu, UC_X86_REG_DS), reg(cpu, UC_X86_REG_DI));
+    unsigned camera = terrain ? addr(reg(cpu, UC_X86_REG_ES), reg(cpu, UC_X86_REG_BX))
+                              : addr(word(m + CODE + 0x5c), word(m + CODE + 0x5e));
+    s->object.valid = instance <= RAM - 48 && camera <= RAM - 12;
+    if (!s->object.valid)
+        return;
+    int32_t delta[3];
+    for (int i = 0; i < 3; ++i) {
+        const uint8_t *a = m + instance + 4 * i, *b = m + camera + 4 * i;
+        delta[i] = (int32_t)((word(a) | (uint32_t)word(a + 2) << 16) -
+                             (word(b) | (uint32_t)word(b + 2) << 16));
+    }
+    s->object = (SceneObject){
+        true, terrain, reg(cpu, UC_X86_REG_DS), instance, {delta[1], -(float)delta[2], delta[0]}};
+}
+
+/* World units per model unit, before the guest normalizes the range */
+static float scale(const SceneObject *o, const uint8_t *m)
+{
+    int size = sword(m + o->address + 0x20);
+    unsigned shift = word(m + CODE + 0x26) & 15;
+    if (o->terrain)
+        return (float)((unsigned)(uint16_t)size << shift & 0xffff);
+    if (word(m + o->address + 0x24) & 0x80)
+        size = 16;
+    return (size > 0 ? 16.f / size : -size / 16.f) * (1 << shift);
+}
+
 /* The guest rounds to whole units, which is visible at higher
-   resolutions. Redo the rotation if the source vertex is at hand, and
-   use the result only when it agrees with the guest. */
-static ScenePoint point(const uint8_t *m, unsigned ref)
+   resolutions. Repeat the calculation from the source vertex, and use
+   the result if it lies in the same direction. */
+static ScenePoint point(const SceneCapture *s, const SceneView *view, const uint8_t *m,
+                        unsigned ref)
 {
     const uint8_t *p = m + WORK + POINTS + ref;
-    int guest[3] = {sword(p), sword(p + 2), sword(p + 4)};
-    float exact[3];
-    unsigned segment = word(m + CODE + 0x52), mesh = word(m + CODE + 0x56);
-    const uint8_t *vertex =
-        m + addr(segment, (uint16_t)(word(m + addr(segment, mesh) + 2) + ref / 16 * 6));
-    const uint8_t *matrix = m + WORK + OBJECT;
-    for (int i = 0; i < 3; ++i) {
-        int dot = 0;
-        for (int j = 0; j < 3; ++j)
-            dot += sword(vertex + 2 * j) * (sword(matrix + 6 * j + 2 * i) / 2);
-        exact[i] = dot / 16384.f + sword(matrix + 18 + 2 * i);
-        if (fabsf(exact[i] - guest[i]) > 4)
-            return (ScenePoint){guest[0], guest[1], guest[2]};
+    const SceneObject *o = &s->object;
+    const float guest[3] = {sword(p) * s->widen_x, sword(p + 2) * s->widen_y, sword(p + 4)};
+    float unit = 1; // World units per guest unit
+    if (o->valid) {
+        unsigned segment = o->terrain ? o->segment : word(m + CODE + 0x52);
+        unsigned mesh = addr(segment, word(m + CODE + 0x56));
+        const uint8_t *vertex = m + addr(segment, (uint16_t)(word(m + mesh + 2) + ref / 16 * 6));
+        const uint8_t *model = m + WORK + MODEL;
+        bool fixed = o->terrain || m[CODE + 0x7d];
+        float size = scale(o, m), world[3], camera[3], along = 0, square = 0;
+        for (int i = 0; i < 3; ++i) {
+            world[i] = o->offset[i];
+            for (int j = 0; j < 3; ++j)
+                world[i] += sword(vertex + 2 * j) * size *
+                            (fixed ? i == j : sword(model + 6 * j + 2 * i) / 32767.f);
+        }
+        for (int i = 0; i < 3; ++i) {
+            camera[i] = 0;
+            for (int j = 0; j < 3; ++j)
+                camera[i] += world[j] * view->camera[j][i];
+            along += guest[i] * camera[i];
+            square += camera[i] * camera[i];
+        }
+        float ratio = along / fmaxf(square, 1e-6f), length = ratio * sqrtf(square);
+        // Rounding of the object's position grows with the size of the model.
+        float slack = 4 + (o->terrain ? 0 : abs(sword(m + o->address + 0x20)) / 8.f);
+        bool same = ratio > 0;
+        const float widen[3] = {s->widen_x, s->widen_y, 1};
+        for (int i = 0; i < 3; ++i)
+            same &= fabsf(guest[i] - ratio * camera[i]) <= slack * widen[i] + length / 64 ||
+                    abs(sword(p + 2 * i)) > 32000;
+        if (same)
+            return (ScenePoint){world[0], world[1], world[2]};
+        if (!o->terrain)
+            unit = size * 32767 / fmaxf(1, word(m + CODE + 0x3660));
     }
-    return (ScenePoint){exact[0], exact[1], exact[2]};
+    // Back through the inverse rotation
+    float world[3] = {0};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            world[i] += view->camera[i][j] * guest[j] * unit;
+    return (ScenePoint){world[0], world[1], world[2]};
 }
 
 static void begin(SceneCapture *s, uc_engine *cpu, const uint8_t *m, unsigned kind, bool haze)
@@ -130,14 +213,10 @@ static void begin(SceneCapture *s, uc_engine *cpu, const uint8_t *m, unsigned ki
         scene = next_scene(s);
     const uint8_t *code = m + CODE;
     if (kind == SCENE_HORIZON) {
-        SceneCommand *c = command(scene, m, kind, 0);
+        SceneCommand *c = command(s, scene, m, kind, 0);
         if (!c)
             return;
-        const uint8_t *down = m + WORK + WORLD + 6;
-        ScenePoint v = {sword(down), sword(down + 2), sword(down + 4)};
-        float length = fmaxf(1, sqrtf(v.x * v.x + v.y * v.y + v.z * v.z));
-        scene->horizon[c->view] = (SceneHorizon){
-            {v.x / length, v.y / length, v.z / length}, m[WORK + 0x346e], m[WORK + 0x346d], haze};
+        scene->horizon[c->view] = (SceneHorizon){m[WORK + 0x346e], m[WORK + 0x346d], haze};
         s->captured = true;
         return;
     }
@@ -145,7 +224,7 @@ static void begin(SceneCapture *s, uc_engine *cpu, const uint8_t *m, unsigned ki
     unsigned count = word(m + addr(ds, si)) + (kind == SCENE_LINE);
     if (count < 2 || count > 64)
         return;
-    SceneCommand *c = command(scene, m, kind, count);
+    SceneCommand *c = command(s, scene, m, kind, count);
     if (!c)
         return;
     c->cull = kind == SCENE_POLYGON && code[0x7a];
@@ -156,7 +235,8 @@ static void begin(SceneCapture *s, uc_engine *cpu, const uint8_t *m, unsigned ki
             c->coverage += mask[i / 8] >> (i % 8) & 1;
     }
     for (unsigned i = 0; i < count; ++i)
-        scene->points[c->first + i] = point(m, word(m + addr(ds, (uint16_t)(si + 2 + 2 * i))));
+        scene->points[c->first + i] =
+            point(s, &scene->views[c->view], m, word(m + addr(ds, (uint16_t)(si + 2 + 2 * i))));
     s->captured = true;
 }
 
@@ -185,6 +265,9 @@ void scene_block(SceneCapture *s, uc_engine *cpu, const uint8_t *m, uint32_t pc)
     case 0x97d3: // Visible line segment
     case 0xa0ce: // Polygon
     case 0xa257: // Visible part of a polygon
+    case 0x1d26: // Distant object
+    case 0x1d6e: // Object
+    case 0x91b4: // Terrain tile
         break;
     default:
         return;
@@ -210,6 +293,11 @@ void scene_block(SceneCapture *s, uc_engine *cpu, const uint8_t *m, uint32_t pc)
         break;
     case 0x9790:
         begin(s, cpu, m, SCENE_LINE, false);
+        break;
+    case 0x1d26:
+    case 0x1d6e:
+    case 0x91b4:
+        place(s, cpu, m, pc == CODE + 0x91b4);
         break;
     case 0xa257:
         owned(s, cpu, m);

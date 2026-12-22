@@ -26,9 +26,17 @@ length is the word at CS:1a minus two. The nine words at workspace
 down, which defines the horizon in every attitude.
 
 Transformed points are whole units, which wobble visibly on a large
-screen. For models the capture repeats the rotation in floating point
-from the source vertices. It keeps the guest's value if the two differ
-by more than four units, as for terrain, which uses another transform.
+screen. The capture repeats the calculation in floating point and keeps
+points relative to the camera along the world axes (east, down, north).
+It falls back to the guest's value, turned back into world axes, if the
+two directions disagree.
+
+Objects (`1d26`, `1d6e`) and terrain tiles (`91b4`) start with 32-bit
+north, east and up coordinates at DS:DI. One unit is half a foot. The
+size word at +20h gives the scale. A model unit is 16/size world units,
+or -size/16 if negative, and flag 80h at +24h selects 16. Terrain uses
+size world units. Both are multiplied by two to the power of CS:26.
+Workspace `3838` rotates the model to world axes unless CS:7d is set.
 
 ## Compositing
 
@@ -47,6 +55,25 @@ The original fills at least one pixel per row. Polygons thinner than a
 VGA pixel get an outline, so distant aircraft don't disappear. The
 canopy's checkerboard mask turns into transparency.
 
+## Panorama
+
+The guest skips everything outside its field of view of 53 degrees and
+picks terrain by heading. [panorama.c](../src/panorama.c) obtains the
+rest without touching the game. When the world drawing code at
+`2774:0708` has loaded the view angles (`177c:3b4b`), it copies the RAM,
+registers and expanded memory. Four threads with their own Unicorn
+engine continue from there, level and facing 0, 90, 180 and 270 degrees,
+up to the end of the world at `177c:3195`.
+
+Meshes are rejected outside |X| or |Y| = Z / 2. The copies divide the
+first two columns of the camera matrix by 4 and 16 at `177c:3b55`, which
+covers 63 degrees to both sides and 83 degrees up and down. Their
+rasterizer returns immediately. The renderer limits each copy to its
+quarter turn with clip planes and applies the camera of the original.
+
+`--look YAW,PITCH` turns this view in the window. With `--look 0,0` it
+has to match the original just like the regular renderer.
+
 ## Verification
 
 `--virtual-clock` advances the guest by a fixed 250 ns per basic block.
@@ -63,6 +90,6 @@ tools/compare.py local/vga.png local/window.png
 ```
 
 In cockpit, chase, satellite, track and padlock views of Instant Action
-the difference stayed below 0.4% of the pixels. The remainder lies on
-terrain edges, where the guest rounds clipped points, and on outlines.
+the difference stayed below 0.6% of the pixels. The remainder lies on
+outlines and on nearby models, where the guest rounds the position.
 Ground attack, night palettes and the other aircraft are untested.

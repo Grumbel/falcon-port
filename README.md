@@ -34,6 +34,7 @@ nix run . -- "/path/to/Falcon Gold"
   Hold the right arrow to bank.
 - `--mission LESSON1` goes straight to the cockpit of a Red Flag mission,
   see [below](#red-flag-missions).
+- All keys are listed in [key bindings](docs/keybindings.md).
 - Press Alt+Enter to toggle fullscreen.
 - Press Scroll Lock to switch between the native and the original 3D
   graphics. `--classic` starts with the original. Without OpenGL 3.3

@@ -440,7 +440,7 @@ static void polygon(const ScenePoint *p, const SceneCommand *c, const SceneView 
         v[i] = (Vertex){.a = p[order[i]],
                         .color = c->shaded ? c->shades[order[i]] : c->color,
                         .alpha = c->coverage / 64.f};
-    if (thin(seen, c->count, view->focal)) {
+    if (!c->distant && thin(seen, c->count, view->focal)) {
         ScenePoint ends[2] = {p[c->count - 1], p[0]};
         line(p, c->count, c);
         line(ends, 2, c);

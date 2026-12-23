@@ -18,6 +18,14 @@ enum {
     GROUND = 0x9ca0, // Code of the height field
     GROUND_DATA = 0x69d1,
     GRID = 0xccd, // World units between the finest points
+    // The map of 512x512 points and the part of it in memory
+    MAP_GRID = 4 * GRID,
+    MAP_ORIGIN = 256 * MAP_GRID, // World coordinate of its first point, negated
+    MAP_SIZE = 512,
+    MAP_TILES = 0x1f40, // 5x5 regions of 16x16 heights
+    MAP_COLORS = 0x4040,
+    MAP_NONE = 0x60, // No hills from here on
+    DISTANT = 32,    // Range in points, always in memory
 };
 
 static uint16_t reg(uc_engine *cpu, int id)
@@ -63,7 +71,12 @@ static bool supported(const uint8_t *m)
             return false;
     // Reads the first column of the grid from the code of the height field
     static const uint8_t grid[] = {0x2e, 0x8b, 0x2e, 0xa4, 0x00, 0x8b, 0xc6, 0x2b, 0xc5};
-    return !memcmp(m + GROUND + 0x4325, grid, sizeof grid);
+    // Starts to draw the hills, looks up a height
+    static const uint8_t hills[] = {0x2e, 0xf6, 0x06, 0xc9, 0x00, 0x04, 0x75, 0x01, 0xc3};
+    static const uint8_t height[] = {0x2e, 0xc6, 0x06, 0xdd, 0x00, 0x00, 0x2e, 0x8b, 0x1e};
+    return !memcmp(m + GROUND + 0x4325, grid, sizeof grid) &&
+           !memcmp(m + GROUND + 0x38e0, hills, sizeof hills) &&
+           !memcmp(m + GROUND + 0x1387, height, sizeof height);
 }
 
 static void set_tag(SceneCapture *s, uint8_t tag)
@@ -393,6 +406,121 @@ static void coverage(SceneCommand *c, const uint8_t *m)
         c->coverage += mask[i / 8] >> (i % 8) & 1;
 }
 
+/* Height of a point in the map in steps of 256 units. Columns run east,
+   rows south. The guest keeps the regions around the camera in a ring. */
+static int map_height(const uint8_t *m, int column, int row)
+{
+    const uint8_t *code = m + GROUND;
+    int x = (column >> 4) - word(code + 0x6e) + 2, y = (row >> 4) - word(code + 0x70) + 2;
+    if (x < 0 || x > 4 || y < 0 || y > 4)
+        return MAP_NONE;
+    unsigned region = (y + code[0x6d]) % 5 * 5 + (x + code[0x6c]) % 5;
+    return m[addr(word(code + 0x48), MAP_TILES + region * 256 + (row & 15) * 16 + (column & 15))];
+}
+
+static int sign(int x)
+{
+    return (x > 0) - (x < 0);
+}
+
+/* One square of the map with the colors that the guest would pick */
+static bool distant_cell(const SceneCapture *s, Scene *scene, const SceneView *view,
+                         const uint8_t *m, int column, int row, int east, int north)
+{
+    enum { NW, NE, SE, SW };
+    const uint8_t *code = m + GROUND;
+    const int h[4] = {map_height(m, column, row - 1), map_height(m, column + 1, row - 1),
+                      map_height(m, column + 1, row), map_height(m, column, row)};
+    ScenePoint p[4];
+    // Leave out what lies beyond one side of the view.
+    float x_low = (view->left - view->cx) / view->focal,
+          x_high = (view->right + 1 - view->cx) / view->focal;
+    float y_low = (view->top - view->cy) / view->focal,
+          y_high = (view->bottom + 1 - view->cy) / view->focal;
+    if (s->widen_x > 1) { // A quarter of the panorama
+        x_low = -1.01f;
+        x_high = 1.01f;
+        y_low = -INFINITY;
+        y_high = INFINITY;
+    }
+    unsigned outside = 31;
+    for (int i = 0; i < 4; ++i) {
+        if (h[i] >= MAP_NONE)
+            return true;
+        p[i] = (ScenePoint){east + (i == NE || i == SE) * MAP_GRID, (float)view->up - h[i] * 256,
+                            north + (i == NW || i == NE) * MAP_GRID};
+        float c[3];
+        for (int j = 0; j < 3; ++j)
+            c[j] = p[i].x * view->camera[0][j] + p[i].y * view->camera[1][j] +
+                   p[i].z * view->camera[2][j];
+        outside &= (c[2] <= 0) | (c[0] < x_low * c[2]) << 1 | (c[0] > x_high * c[2]) << 2 |
+                   (c[1] < y_low * c[2]) << 3 | (c[1] > y_high * c[2]) << 4;
+    }
+    if (outside)
+        return true;
+    float x = east + MAP_GRID / 2, z = north + MAP_GRID / 2;
+    float distance = sqrtf(x * x + z * z), range = (float)DISTANT * MAP_GRID;
+    int coverage = 64 * fminf(1, 4 * (1 - distance / range));
+    if (coverage <= 0)
+        return true;
+
+    // Two bits for the kind of ground in each square of 4x4 points
+    unsigned kinds = m[addr(word(code + 0x4a), MAP_COLORS + (row >> 2) * 32 + (column >> 4))];
+    unsigned base = 0xd0 + (kinds >> (6 - 2 * (column >> 2 & 3)) & 3) * 8;
+    if (distance >= (float)(65536u << (word(code + 0x164) & 15)))
+        base += 0x18; // Haze
+    uint8_t northeast = base + 2 - sign(h[NE] - h[NW]) - sign(h[NE] - h[SE]);
+    uint8_t southwest = base + 5 + sign(h[SW] - h[NW]) + sign(h[SW] - h[SE]);
+    bool plane = h[SW] + h[NE] == h[NW] + h[SE];
+    if (plane && (h[SW] == h[NW] || h[SW] == h[SE])) {
+        SceneCommand *c = command(s, scene, m, SCENE_POLYGON, 4);
+        if (!c)
+            return false;
+        c->color = (column ^ row) & 1 ? northeast : southwest;
+        c->coverage = coverage;
+        c->distant = true;
+        memcpy(&scene->points[c->first], p, sizeof p);
+        return true;
+    }
+    // The diagonal runs from northwest to southeast. Start with the far side.
+    bool from_southwest = east + north + MAP_GRID > 0;
+    for (int i = 0; i < 2; ++i) {
+        SceneCommand *c = command(s, scene, m, SCENE_POLYGON, 3);
+        if (!c)
+            return false;
+        bool upper = i ^ from_southwest;
+        c->color = upper ? northeast : southwest;
+        c->coverage = coverage;
+        c->distant = true;
+        const ScenePoint corners[] = {p[NW], p[upper ? NE : SW], p[SE]};
+        memcpy(&scene->points[c->first], corners, sizeof corners);
+    }
+    return true;
+}
+
+/* The guest draws hills up to 48 km away, but only 12 km when it flies
+   low and 3 km close to the ground. Put all hills in memory behind them. */
+static void distant_hills(SceneCapture *s, const uint8_t *m)
+{
+    Scene *scene = current_scene(s);
+    SceneView view = read_view(s, m);
+    view.up = dword(m + GROUND + 0x158); // Like the guest's own hills
+    int east = (view.east + MAP_ORIGIN) & 0x1ffffff, north = (view.north + MAP_ORIGIN) & 0x1ffffff;
+    int column = east / MAP_GRID, row = MAP_SIZE - 1 - north / MAP_GRID;
+    s->hills = true;
+    // From the outside to the inside, so near squares cover those behind.
+    for (int i = 2 * DISTANT; i >= 0; --i)
+        for (int j = 2 * DISTANT; j >= 0; --j) {
+            int x = column + (i & 1 ? -(i + 1) / 2 : i / 2),
+                y = row + (j & 1 ? -(j + 1) / 2 : j / 2);
+            if (x < 0 || y < 1 || x >= MAP_SIZE - 1 || y >= MAP_SIZE)
+                continue;
+            if (!distant_cell(s, scene, &view, m, x, y, x * MAP_GRID - east,
+                              (MAP_SIZE - 1 - y) * MAP_GRID - north))
+                return;
+        }
+}
+
 /* A flat or shaded part of the ground, before clipping. AL has the
    color, DS:SI the count and offsets of the points, BX their start. */
 static void ground(SceneCapture *s, uc_engine *cpu, const uint8_t *m)
@@ -402,6 +530,10 @@ static void ground(SceneCapture *s, uc_engine *cpu, const uint8_t *m)
     unsigned base = reg(cpu, UC_X86_REG_BX), count = word(m + addr(ds, si));
     if (ds != GROUND_DATA || count < 3 || count > 4)
         return;
+    if (s->hills && base == 0x0c65) {
+        s->captured = true; // The distant hills replace the coarsest grid.
+        return;
+    }
     ScenePoint points[4];
     uint8_t shades[4];
     const SceneView view = read_view(s, m);
@@ -435,6 +567,7 @@ static void begin(SceneCapture *s, uc_engine *cpu, const uint8_t *m, unsigned ki
         SceneCommand *c = command(s, scene, m, kind, 0);
         if (!c)
             return;
+        s->hills = false;
         scene->horizon[c->view] = (SceneHorizon){m[WORK + 0x346e], m[WORK + 0x346d], haze};
         s->captured = true;
         return;
@@ -499,6 +632,8 @@ void scene_block(SceneCapture *s, uc_engine *cpu, const uint8_t *m, uint32_t pc)
         s->end = 0;
         set_tag(s, 0);
     }
+    if (pc == GROUND + 0x38e0 && s->supported && !s->end)
+        distant_hills(s, m);
     if (pc - CODE >= 0x10000)
         return;
     switch (pc - CODE) {

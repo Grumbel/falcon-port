@@ -35,7 +35,8 @@ typedef struct {
     uint8_t kind, view, color;
     uint8_t coverage; // Set pixels in the 8x8 fill mask, 64 when solid
     bool cull;
-    bool ground; // Water, open land or part of the height field
+    bool ground;           // Water, open land or part of the height field
+    bool distant;          // Hills that the guest leaves out or draws coarsely
     uint16_t first, count; // Points, or the index of a sprite
     bool shaded;           // Between the colors of up to four corners
     uint8_t shades[4];
@@ -88,6 +89,7 @@ typedef struct {
     unsigned current;
     uint8_t tag, *vga_tag;
     bool checked, supported, flipped, captured;
+    bool hills; // The scene has the distant hills.
     SceneObject object;
     uint32_t driver, hud[SCENE_SYMBOLS]; // VGA driver and its entries for symbols
     uint32_t symbols;                    // Block that ends the current one

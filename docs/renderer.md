@@ -50,6 +50,42 @@ the heights at `69d1:47a9`, `4769` and `46e9` instead. The files `ALT.*`
 hold the heights in steps of 256 units, with an index of 32x32 regions
 at 1000h and 16x16 heights for each from 1800h.
 
+## Distant hills
+
+At `09ca:35c2` the guest selects the grids by the altitude above the
+ground. The coarse one ends 48 km ahead, the middle one 12 km and the
+fine one 3 km. This is the selection for the two highest levels of
+detail, lower ones leave out more.
+
+| Altitude | Grids |
+| --- | --- |
+| Above 32000 ft | Coarse, none from 41000 ft |
+| Above 2500 ft | Coarse and middle |
+| Below 2500 ft | Middle |
+| Below 250 ft | Middle and fine |
+| Below 50 ft | Fine |
+
+Mountains thus appeared late in low flight. When the guest starts with
+the hills at `09ca:38e0`, the capture adds all visible squares of the
+map up to 64 km away, from the farthest to the nearest. They have the
+2 km spacing of the middle grid at any distance and fade in over the
+last 16 km. The two finer grids of the guest cover them nearby, with its
+objects in between. Its coarse grid is left out, as the map replaces it.
+
+`09ca:1387` reads a height. The segment at 09ca:48 holds 5x5 regions
+from 1f40h, centered on the region at 09ca:6e (column) and 70 (row).
+They form a ring that starts at column 09ca:6c and row 6d. Rows run
+south. Heights from 60h mean that there are no hills. The segment at
+09ca:4a has two bits for each 4x4 points at 4040h, the kind of ground.
+Every kind has eight colors from palette index 208, and 24 above them
+the same in haze, used from a distance of 65536 units times two to the
+power of 09ca:164. The slope selects one of the eight, see `09ca:25e8`.
+
+Objects beyond the guest's own grids don't know about these hills and
+show through them. The original graphics keep their range.
+
+## Bitmaps
+
 Bitmaps start at ES:SI with the offset of the center as two words, a
 flag for packed pixels, the transparent color, the largest size in
 pixels, the width in bytes, the height and 16 colors for the packed

@@ -41,6 +41,8 @@ nix run . -- "/path/to/Falcon Gold"
 - At low altitude, dots on land and white crests on water show how fast
   you move. They are an addition to the original. `--no-speckle` leaves
   them out.
+- Hills are visible up to 64 km away. The original ends them after 12 km
+  below 2500 feet and after 3 km close to the ground.
 - `--vr` uses an OpenXR headset, see [below](#virtual-reality).
 - The original settings can leave the game silent. In **System Setup**,
   select **SNDBLASTER** under **Sound and Music**, turn **Music** on

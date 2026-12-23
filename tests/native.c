@@ -91,6 +91,70 @@ static void ground(void)
     uc_close(cpu);
 }
 
+/* Hills beyond the grids of the guest, from the heights in its memory */
+static void distant(void)
+{
+    enum { CODE = 0x177c0, WORK = 0x731e0, GROUND = 0x9ca0, DATA = 0x69d10, MAP = 0x80000 };
+    enum { CELL = 0x3334 };
+    static uint8_t mem[0x110000];
+    static SceneCapture s;
+    uint8_t tag = 0;
+    scene_init(&s, &tag);
+    s.checked = s.supported = true;
+    for (int i = 0; i < 3; ++i)
+        put(mem + WORK + 0x3820 + 8 * i, 0x7fff); // Level and facing north
+    put(mem + CODE + 0x10, 319);
+    put(mem + CODE + 0x12, 199);
+    put(mem + CODE + 0x14, 160);
+    put(mem + CODE + 0x16, 100);
+    put(mem + CODE + 0x1a, 320);
+    // In the center of the world, at column 256 and row 255
+    put(mem + GROUND + 0x158, 2000);
+    put(mem + GROUND + 0x48, MAP / 16);
+    put(mem + GROUND + 0x4a, MAP / 16);
+    put(mem + GROUND + 0x6e, 16);
+    put(mem + GROUND + 0x70, 15);
+    mem[GROUND + 0x6c] = 3; // The ring starts in the middle.
+    mem[GROUND + 0x6d] = 4;
+    memset(mem + MAP + 0x1f40, 0x60, 25 * 256);
+    // Four points around a square 20 rows ahead, in the region at row 14
+    uint8_t *region = mem + MAP + 0x1f40 + ((1 + 4) % 5 * 5 + (2 + 3) % 5) * 256;
+    region[11 * 16] = region[11 * 16 + 1] = region[10 * 16] = 4;
+    region[10 * 16 + 1] = 9;
+    mem[MAP + 0x4040 + (235 >> 2) * 32 + 16] = 0x40; // Second kind of ground
+
+    uc_engine *cpu;
+    assert(!uc_open(UC_ARCH_X86, UC_MODE_16, &cpu));
+    scene_block(&s, cpu, mem, GROUND + 0x38e0);
+    const Scene *scene = &s.history[s.current];
+    const SceneCommand *c = scene->commands;
+    const ScenePoint *p = scene->points;
+    assert(!tag && scene->command_count == 2 && c[0].distant && c[1].distant);
+    // The far half first, facing the camera, both in the haze and solid
+    assert(c[0].color == 0xd0 + 8 + 0x18 && c[1].color == 0xd0 + 8 + 0x18 + 5);
+    assert(c[0].count == 3 && c[0].coverage == 64);
+    assert(p[0].x == 0 && p[0].y == 2000 - 4 * 256 && p[0].z == 21 * CELL);
+    assert(p[1].x == CELL && p[1].y == 2000 - 9 * 256 && p[1].z == 21 * CELL);
+    assert(p[4].x == 0 && p[4].z == 20 * CELL);
+
+    // They replace the coarsest grid.
+    const int ids[] = {UC_X86_REG_DS, UC_X86_REG_SI, UC_X86_REG_BX, UC_X86_REG_SS, UC_X86_REG_SP};
+    const uint16_t values[] = {DATA / 16, 0, 0xc65, 0x9000, 0};
+    for (int i = 0; i < 5; ++i)
+        assert(!uc_reg_write(cpu, ids[i], &values[i]));
+    put(mem + DATA, 3);
+    scene_block(&s, cpu, mem, CODE + 0x8826);
+    assert(scene->command_count == 2 && tag == scene->id);
+    scene_block(&s, cpu, mem, 0);
+
+    // Nothing lies behind the camera or beyond the regions in memory.
+    put(mem + WORK + 0x3820, -0x7fff);
+    put(mem + WORK + 0x3820 + 16, -0x7fff);
+    scene_block(&s, cpu, mem, GROUND + 0x38e0);
+    assert(scene->command_count == 2);
+    uc_close(cpu);
+}
+
 /* Pixels below the horizon that differ from the color of the ground */
 static unsigned marked(const Scene *scene, const Panorama *panorama, unsigned color,
                        unsigned *light)
@@ -192,6 +256,7 @@ int main(void)
 {
     concave();
     ground();
+    distant();
     assert(SDL_Init(SDL_INIT_VIDEO));
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);

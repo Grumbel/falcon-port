@@ -36,7 +36,7 @@ nix run . -- "/path/to/Falcon Gold"
   see [below](#red-flag-missions).
 - All keys are listed in [key bindings](docs/keybindings.md).
 - Press Alt+Enter to toggle fullscreen.
-- Press Scroll Lock to switch between the native and the original 3D
+- Press F12 to switch between the native and the original 3D
   graphics. `--classic` starts with the original. Without OpenGL 3.3
   the game falls back to it.
 - At low altitude, dots on land and white crests on water show how fast
@@ -112,7 +112,7 @@ The view faces the direction set in the runtime, so recenter it there.
 Pause overrides this with your current head position and heading. The world
 surrounds you at its real scale, with the cockpit in front and the HUD
 focused in the distance. Menus appear on a flat screen, and so does the
-flight while Scroll Lock selects the original graphics. Keyboard and
+flight while F12 selects the original graphics. Keyboard and
 mouse work as usual, and so does a gamepad. The window mirrors the left eye. If the runtime
 quits, the game continues in the window.
 

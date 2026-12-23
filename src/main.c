@@ -558,7 +558,7 @@ static void guest_event(Host *h, const SDL_Event *event)
             fprintf(stderr, "key sc %x repeat %x\n", e.key.scancode, e.key.repeat);
         if (e.key.repeat)
             return;
-        if (e.key.scancode == SDL_SCANCODE_SCROLLLOCK) {
+        if (e.key.scancode == SDL_SCANCODE_F12) {
             h->classic ^= e.key.down;
             return;
         }
@@ -1147,7 +1147,7 @@ int main(int argc, char **argv)
         "                   [GAME_DIRECTORY]\n"
         "Run Falcon 3.0 Gold from a GOG installation (default: local/Falcon Gold).\n"
         "Use --mission to fly a Red Flag mission such as LESSON1, without the menus.\n"
-        "Use --classic to start with the original 3D graphics. Scroll Lock switches.\n"
+        "Use --classic to start with the original 3D graphics. F12 switches.\n"
         "Use --no-speckle to leave out the marks on the ground at low altitude.\n"
         "Use --vr for an OpenXR headset. Pause recenters the view.\n"
         "Use --look YAW,PITCH to turn the camera in degrees, for testing.\n"

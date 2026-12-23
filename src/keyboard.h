@@ -100,5 +100,5 @@ static const uint8_t scan_table[SDL_SCANCODE_COUNT] = {[SDL_SCANCODE_ESCAPE] = 1
                                                        [SDL_SCANCODE_KP_3] = 81,
                                                        [SDL_SCANCODE_KP_0] = 82,
                                                        [SDL_SCANCODE_KP_PERIOD] = 83,
-                                                       [SDL_SCANCODE_F11] = 87,
-                                                       [SDL_SCANCODE_F12] = 88};
+                                                       [SDL_SCANCODE_KP_DIVIDE] = 53,
+                                                       [SDL_SCANCODE_F11] = 87};

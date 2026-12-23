@@ -16,17 +16,8 @@ The Linux host handles these itself and does not pass them to the game.
 | Key | Action |
 | --- | --- |
 | Alt+Enter | Toggle fullscreen |
-| Scroll Lock | Switch between native and original 3D graphics |
+| F12 | Switch between native and original 3D graphics |
 | Pause | Recenter the view, only with `--vr` |
-
-This has some side effects:
-
-- The original uses Scroll Lock to move the cockpit view up and down, and
-  Shift+Scroll Lock to toggle the lowered view for landing. Neither
-  reaches the game. With a gamepad, pressing D-pad up in the front view
-  should still give the heads-up view.
-- Keypad / is not passed on. Use / on the main keyboard for the
-  afterburner.
 
 The [gamepad](../README.md#gamepad) and the
 [model viewer](../README.md#inspect-3d-models) have their own tables.
@@ -43,7 +34,7 @@ The [gamepad](../README.md#gamepad) and the
 | Right, L or keypad 6 | Bank right |
 | [ / ] | Rudder left / right |
 | + / - (also keypad) | Increase / decrease throttle. + starts the engine |
-| / | Afterburner on / off |
+| / (also keypad) | Afterburner on / off |
 | > / < | Increase / decrease afterburner stage |
 | A | Autopilot |
 | B | Speed brakes |
@@ -114,6 +105,8 @@ reference card and was checked in the game.
 | 0 | Chase |
 | Q | Missile, enemy, then target |
 | U | Up |
+| Scroll Lock | Move the cockpit view up / down |
+| Shift+Scroll Lock | Lowered view for landing on / off |
 
 In padlock and track view, T switches between aircraft. Press the key of
 the view again to track an incoming missile.
